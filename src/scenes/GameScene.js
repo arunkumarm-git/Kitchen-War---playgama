@@ -1,43 +1,63 @@
 import Phaser from 'phaser';
 import { CONFIG } from '../config.js';
-import { MATCH_PHASE, SIM_EVENT } from '../game/constants.js';
-import { getPanWorldPose } from '../game/collision.js';
+import { MATCH_PHASE, OBSTACLE_TYPES, SIM_EVENT } from '../game/constants.js';
+import { distSq, getPanReach, getPanWorldPose } from '../game/collision.js';
 import { createOfflineSession } from '../net/session.js';
-import { sendGameReady } from '../net/bridge.js';
 
-function formatClock(sec) {
-  const s = Math.max(0, Math.ceil(sec));
-  const m = Math.floor(s / 60);
-  const r = s % 60;
-  return `${m}:${String(r).padStart(2, '0')}`;
-}
+const POWERUP_COLORS = {
+  speed: 0x29b6f6,
+  shield: 0x66bb6a,
+  magnet: 0xab47bc,
+  giant_pan: 0xffa726,
+  fire: 0xef5350,
+  freeze: 0x5c6bc0,
+  health: 0xec407a,
+};
 
 export class GameScene extends Phaser.Scene {
   constructor() {
     super({ key: 'GameScene' });
     this.session = null;
     this.localId = 'player_local';
+    this.preferredCuisine = null;
     this.pausedByPlatform = false;
+    this.audio = null;
+    this.audioUnlockedOnce = false;
+    this.hitstopTimer = 0;
+
     this.chefViews = new Map();
     this.ingredientViews = new Map();
+    this.powerupViews = new Map();
+    this.fireViews = new Map();
+    this.stoveGlows = [];
+    this.potBubbles = [];
+    this.splats = [];
+
     this.keys = null;
     this.mouseWorld = new Phaser.Math.Vector2(CONFIG.ARENA_WIDTH * 0.5, CONFIG.ARENA_HEIGHT * 0.5);
     this.pointerActive = false;
     this.pointerDown = false;
     this.pendingSwingClick = false;
-    this.hudRefs = null;
-    this.roundOverGroup = null;
-    this.hudThrottle = 0;
-    this.audio = null;
-    this.audioUnlockedOnce = false;
+    this.touchInput = { active: false, mx: 0, my: 0, swing: false, swingPending: false };
+
+    this.crownSprite = null;
+    this.rushOverlay = null;
+    this.hasMovedOnce = false;
+    this.hasSwungOnce = false;
+    this.speedEchoTimer = 0;
   }
 
   init(data) {
     this.localId = data?.localId || 'player_local';
+    this.preferredCuisine = data?.preferredCuisine ?? this.registry.get('preferredCuisine') ?? null;
   }
 
   create() {
-    this.session = createOfflineSession({ localId: this.localId, localName: 'You' });
+    this.session = createOfflineSession({
+      localId: this.localId,
+      localName: 'You',
+      preferredCuisine: this.preferredCuisine,
+    });
     this.cameras.main.setBackgroundColor(CONFIG.HUD_BG_COLOR);
 
     this.audio = this.registry.get('audio') || null;
@@ -46,9 +66,34 @@ export class GameScene extends Phaser.Scene {
       this.audio.music(true);
     }
 
+    this.hitstopTimer = 0;
+    this.hasMovedOnce = false;
+    this.hasSwungOnce = false;
+    this.chefViews.clear();
+    this.ingredientViews.clear();
+    this.powerupViews.clear();
+    this.fireViews.clear();
+    this.stoveGlows = [];
+    this.potBubbles = [];
+    this.splats = [];
+
     this.buildArenaWorld();
+    this.buildObstacles();
     this.buildInputs();
-    this.buildHud();
+
+    this.crownSprite = this.add
+      .image(0, 0, 'ui_crown')
+      .setDisplaySize(32, 32)
+      .setDepth(CONFIG.CHEF_DEPTH + 14)
+      .setVisible(false);
+
+    // Subtle warm overlay edge pulse during Final 60s Rush
+    this.rushOverlay = this.add
+      .graphics()
+      .setScrollFactor(0)
+      .setDepth(50)
+      .setAlpha(0);
+
     this.syncViews(true);
     this.applyCameraLayout();
 
@@ -59,12 +104,20 @@ export class GameScene extends Phaser.Scene {
       if (this.audio) this.audio.setListener(localChef.x, localChef.y);
     }
 
+    // Play opening countdown beat 3 immediately
+    if (this.session.state.phase === MATCH_PHASE.COUNTDOWN && this.audio) {
+      this.audio.play('countdown');
+    }
+
+    // Launch dedicated crisp HUD overlay scene
+    this.scene.launch('UIScene', { localId: this.localId });
+
     this.scale.on('resize', this.handleResize, this);
     this.events.once('shutdown', () => {
       this.scale.off('resize', this.handleResize, this);
+      this.scene.stop('UIScene');
     });
 
-    // Expose read-only test handle in dev builds only (never mutates rules)
     if (import.meta.env?.DEV) {
       window.__KITCHEN_WAR__ = {
         getState: () => this.session.state,
@@ -73,15 +126,27 @@ export class GameScene extends Phaser.Scene {
         forceTimeRemaining: (t) => {
           this.session.state.timeRemaining = t;
         },
+        spawnPowerupAt: (type, x, y) => this.session.spawnPowerupAt(type, x, y),
+        returnToMenu: () => this.returnToMenu(),
       };
     }
-
-    // First interactive playable frame is ready: notify Playgama Bridge.
-    sendGameReady();
   }
 
   setPlatformPaused(isPaused) {
     this.pausedByPlatform = !!isPaused;
+  }
+
+  setTouchMove(mx, my) {
+    this.touchInput.active = true;
+    this.touchInput.mx = mx;
+    this.touchInput.my = my;
+  }
+
+  setTouchSwing(down) {
+    if (down && !this.touchInput.swing) {
+      this.touchInput.swingPending = true;
+    }
+    this.touchInput.swing = !!down;
   }
 
   buildArenaWorld() {
@@ -89,16 +154,15 @@ export class GameScene extends Phaser.Scene {
     const h = CONFIG.ARENA_HEIGHT;
     const wt = CONFIG.WALL_THICKNESS;
 
-    // Outer background tile subtly extends beyond walls for ultrawide screens (no bare bars)
+    // Outer seamless tile border (no bare black bars on ultrawide >2:1 or 1:1)
     this.add
-      .tileSprite(w * 0.5, h * 0.5, w + 1600, h + 1600, 'floor_arena')
+      .tileSprite(w * 0.5, h * 0.5, w + 1600, h + 1600, 'floor_tile')
       .setDepth(-10)
       .setTint(0x9b8075);
 
-    // Inner playable kitchen floor
     this.add.tileSprite(w * 0.5, h * 0.5, w, h, 'floor_arena').setDepth(0);
 
-    // Perimeter brick walls (wall_edge.svg is 256x128 with 2 brick rows; scale 0.5 fits 64px border)
+    // Brick walls scaled 0.5 to fit both staggered brick rows in 64px border
     this.add.tileSprite(w * 0.5, wt * 0.5, w, wt, 'wall_edge').setTileScale(0.5, 0.5).setDepth(10);
     this.add.tileSprite(w * 0.5, h - wt * 0.5, w, wt, 'wall_edge').setTileScale(0.5, 0.5).setDepth(10);
     this.add
@@ -112,18 +176,55 @@ export class GameScene extends Phaser.Scene {
       .setAngle(90)
       .setDepth(10);
 
-    // Crisp wall inner frame line so bounds read immediately
     const border = this.add.graphics().setDepth(11);
     border.lineStyle(5, 0x3a2430, 1);
     border.strokeRect(wt, wt, w - wt * 2, h - wt * 2);
 
-    // Subtle center arena ring for spatial orientation
     const center = this.add.graphics().setDepth(1);
     center.lineStyle(6, 0xd9bb91, 0.55);
     center.strokeCircle(w * 0.5, h * 0.5, 220);
     center.strokeCircle(w * 0.5, h * 0.5, 520);
     center.lineStyle(3, 0xd9bb91, 0.3);
     center.strokeCircle(w * 0.5, h * 0.5, 8);
+  }
+
+  buildObstacles() {
+    for (const ob of this.session.state.obstacles) {
+      if (ob.solid) {
+        const shadow = this.add.graphics().setDepth(ob.slowZone ? 2 : 9);
+        shadow.fillStyle(0x24141d, 0.18);
+        shadow.fillRoundedRect(
+          ob.x - ob.hw - 4,
+          ob.y - ob.hh + 6,
+          ob.hw * 2 + 8,
+          ob.hh * 2 + 6,
+          16
+        );
+      }
+
+      const sprite = this.add
+        .image(ob.x, ob.y, `obs_${ob.type}`)
+        .setDisplaySize(ob.size, ob.size)
+        .setAngle(ob.rotated ? 90 : 0)
+        .setDepth(ob.type === OBSTACLE_TYPES.POT ? 3 : 12);
+
+      if (ob.type === OBSTACLE_TYPES.STOVE) {
+        const glow = this.add.graphics().setDepth(13);
+        glow.fillStyle(0xff5722, 0.25);
+        glow.fillRoundedRect(ob.x - ob.hw - 6, ob.y - ob.hh - 6, ob.hw * 2 + 12, ob.hh * 2 + 12, 18);
+        this.stoveGlows.push({ glow, phase: Math.random() * Math.PI * 2 });
+      } else if (ob.type === OBSTACLE_TYPES.POT) {
+        sprite.setAlpha(0.96);
+        const bubble = this.add.graphics().setDepth(4);
+        this.potBubbles.push({
+          bubble,
+          x: ob.x,
+          y: ob.y,
+          radius: ob.radius * 0.65,
+          phase: Math.random() * Math.PI * 2,
+        });
+      }
+    }
   }
 
   buildInputs() {
@@ -140,6 +241,7 @@ export class GameScene extends Phaser.Scene {
     });
 
     this.input.on('pointermove', (pointer) => {
+      if (this.touchInput.active) return;
       this.pointerActive = true;
       this.cameras.main.getWorldPoint(pointer.x, pointer.y, this.mouseWorld);
     });
@@ -149,6 +251,7 @@ export class GameScene extends Phaser.Scene {
         this.audioUnlockedOnce = true;
         this.audio.unlock();
       }
+      if (this.touchInput.active) return;
       if (pointer.leftButtonDown()) {
         this.pointerActive = true;
         this.pointerDown = true;
@@ -169,247 +272,68 @@ export class GameScene extends Phaser.Scene {
     });
   }
 
-  buildHud() {
-    const labelStyle = {
-      fontFamily: 'Trebuchet MS, Segoe UI, system-ui, sans-serif',
-      fontSize: '18px',
-      fontStyle: 'bold',
-      color: '#fff8ec',
-      stroke: '#3a2430',
-      strokeThickness: 5,
-    };
-
-    const panelBg = this.add.graphics().setScrollFactor(0).setDepth(100);
-    const hpBack = this.add.image(0, 0, 'ui_bar_back').setOrigin(0, 0.5).setScrollFactor(0).setDepth(101);
-    const hpFill = this.add.image(0, 0, 'ui_bar_fill').setOrigin(0, 0.5).setScrollFactor(0).setDepth(102);
-
-    const hpText = this.add.text(0, 0, '100', { ...labelStyle, fontSize: '15px' }).setOrigin(0.5).setScrollFactor(0).setDepth(103);
-    const scoreText = this.add.text(0, 0, 'Score: 0', { ...labelStyle, fontSize: '22px', color: '#ffe066' }).setScrollFactor(0).setDepth(101);
-    const panText = this.add.text(0, 0, 'Pan: 100%', { ...labelStyle, fontSize: '16px', color: '#ffd9b3' }).setScrollFactor(0).setDepth(101);
-    const clockText = this.add.text(0, 0, '3:00', { ...labelStyle, fontSize: '28px', color: '#ffffff' }).setOrigin(0.5, 0).setScrollFactor(0).setDepth(101);
-
-    const lbBg = this.add.graphics().setScrollFactor(0).setDepth(100);
-    const lbText = this.add.text(0, 0, '', { ...labelStyle, fontSize: '15px', lineSpacing: 5 }).setOrigin(1, 0).setScrollFactor(0).setDepth(101);
-
-    const respawnText = this.add
-      .text(0, 0, '', { ...labelStyle, fontSize: '34px', color: '#ffe066', align: 'center' })
-      .setOrigin(0.5)
-      .setScrollFactor(0)
-      .setDepth(120)
-      .setVisible(false);
-
-    const hintText = this.add
-      .text(0, 0, 'Mouse (or WASD) to move  •  Click / Space to swing', {
-        ...labelStyle,
-        fontSize: '15px',
-        color: '#f3dfc0',
-      })
-      .setOrigin(0.5, 1)
-      .setScrollFactor(0)
-      .setDepth(101);
-
-    // Round-over modal container (hidden until match ends)
-    const modal = this.add.container(0, 0).setScrollFactor(0).setDepth(200).setVisible(false);
-    const dim = this.add.rectangle(0, 0, 100, 100, 0x24141d, 0.72);
-    const card = this.add.graphics();
-    const crown = this.add.image(0, -145, 'ui_crown').setScale(0.32);
-    const modalTitle = this.add
-      .text(0, -90, 'Round Over!', { ...labelStyle, fontSize: '36px', color: '#ffe066' })
-      .setOrigin(0.5);
-    const modalSub = this.add
-      .text(0, -35, '', { ...labelStyle, fontSize: '19px', align: 'center', lineSpacing: 6 })
-      .setOrigin(0.5, 0);
-    const btnBg = this.add.image(0, 145, 'ui_button').setScale(0.58).setInteractive({ useHandCursor: true });
-    const btnText = this.add
-      .text(0, 141, 'Play Again', { ...labelStyle, fontSize: '24px', color: '#fff8ec' })
-      .setOrigin(0.5);
-
-    btnBg.on('pointerdown', (pointer, lx, ly, event) => {
-      event.stopPropagation();
-      this.pendingSwingClick = false;
-      if (this.audio) {
-        this.audio.unlock();
-        this.audio.play('button');
-      }
-      this.restartRound();
-    });
-    btnBg.on('pointerover', () => btnBg.setScale(0.61));
-    btnBg.on('pointerout', () => btnBg.setScale(0.58));
-
-    modal.add([dim, card, crown, modalTitle, modalSub, btnBg, btnText]);
-
-    // Separate Music & Effects toggle pills (vector drawn — no emoji per Playgama 4.3.2)
-    const musicBtn = this.createAudioTogglePill('BGM', () => {
-      if (!this.audio) return;
-      this.audio.unlock();
-      this.audio.setMusicEnabled(!this.audio.isMusicEnabled());
-      this.audio.play('button');
-      this.updateAudioToggles();
-    });
-    const sfxBtn = this.createAudioTogglePill('SFX', () => {
-      if (!this.audio) return;
-      this.audio.unlock();
-      const next = !this.audio.isSfxEnabled();
-      this.audio.setSfxEnabled(next);
-      if (next) this.audio.play('button');
-      this.updateAudioToggles();
-    });
-
-    this.hudRefs = {
-      panelBg,
-      hpBack,
-      hpFill,
-      hpText,
-      scoreText,
-      panText,
-      clockText,
-      lbBg,
-      lbText,
-      respawnText,
-      hintText,
-      modal,
-      dim,
-      card,
-      modalTitle,
-      modalSub,
-      musicBtn,
-      sfxBtn,
-    };
-
-    this.updateAudioToggles();
-    this.layoutHud();
-  }
-
-  createAudioTogglePill(tag, onToggle) {
-    const container = this.add.container(0, 0).setScrollFactor(0).setDepth(105);
-    const bg = this.add.graphics();
-    const label = this.add
-      .text(0, 0, tag, {
-        fontFamily: 'Trebuchet MS, Segoe UI, system-ui, sans-serif',
-        fontSize: '13px',
-        fontStyle: 'bold',
-        color: '#fff8ec',
-        stroke: '#3a2430',
-        strokeThickness: 3,
-      })
-      .setOrigin(0.5);
-    const hit = this.add.rectangle(0, 0, 58, 30, 0x000000, 0).setInteractive({ useHandCursor: true });
-    hit.on('pointerdown', (pointer, lx, ly, event) => {
-      event.stopPropagation();
-      this.pendingSwingClick = false;
-      onToggle();
-    });
-    container.add([bg, label, hit]);
-    return { container, bg, label, tag };
-  }
-
-  updateAudioToggles() {
-    if (!this.hudRefs) return;
-    const paint = (pill, enabled) => {
-      pill.bg.clear();
-      pill.bg.fillStyle(enabled ? 0x2e8b57 : 0x6f4b56, 0.92);
-      pill.bg.lineStyle(2.5, 0x3a2430, 1);
-      pill.bg.fillRoundedRect(-29, -15, 58, 30, 12);
-      pill.bg.strokeRoundedRect(-29, -15, 58, 30, 12);
-      if (!enabled) {
-        pill.bg.lineStyle(2.5, 0xffc08a, 0.95);
-        pill.bg.lineBetween(-22, 10, 22, -10);
-      }
-      pill.label.setAlpha(enabled ? 1 : 0.72);
-    };
-    paint(this.hudRefs.musicBtn, this.audio ? this.audio.isMusicEnabled() : true);
-    paint(this.hudRefs.sfxBtn, this.audio ? this.audio.isSfxEnabled() : true);
-  }
-
-  layoutHud() {
-    if (!this.hudRefs) return;
-    const { width, height } = this.scale;
-    const pad = 16;
-
-    // Enforce max 2:1 HUD horizontal play-area framing on ultrawide desktops
-    const maxPlayW = Math.min(width, height * CONFIG.MAX_DESKTOP_ASPECT);
-    const leftEdge = (width - maxPlayW) * 0.5;
-    const rightEdge = leftEdge + maxPlayW;
-
-    const {
-      panelBg,
-      hpBack,
-      hpFill,
-      hpText,
-      scoreText,
-      panText,
-      clockText,
-      lbBg,
-      lbText,
-      respawnText,
-      hintText,
-      modal,
-      dim,
-      card,
-    } = this.hudRefs;
-
-    const barScale = Math.min(0.72, Math.max(0.48, maxPlayW / 1800));
-    const barW = 320 * barScale;
-
-    panelBg.clear();
-    panelBg.fillStyle(0x2a1822, 0.72);
-    panelBg.lineStyle(3, 0x3a2430, 1);
-    panelBg.fillRoundedRect(leftEdge + pad, pad, Math.max(200, barW + 24), 98, 16);
-    panelBg.strokeRoundedRect(leftEdge + pad, pad, Math.max(200, barW + 24), 98, 16);
-
-    hpBack.setPosition(leftEdge + pad + 12, pad + 26).setScale(barScale);
-    hpFill.setPosition(leftEdge + pad + 12 + 12 * barScale, pad + 26).setScale(barScale);
-    hpText.setPosition(leftEdge + pad + 12 + barW * 0.5, pad + 26);
-    scoreText.setPosition(leftEdge + pad + 14, pad + 46);
-    panText.setPosition(leftEdge + pad + 14, pad + 73);
-
-    clockText.setPosition(width * 0.5, pad + 6);
-
-    lbBg.clear();
-    lbBg.fillStyle(0x2a1822, 0.72);
-    lbBg.lineStyle(3, 0x3a2430, 1);
-    lbBg.fillRoundedRect(rightEdge - pad - 208, pad, 208, 146, 16);
-    lbBg.strokeRoundedRect(rightEdge - pad - 208, pad, 208, 146, 16);
-    lbText.setPosition(rightEdge - pad - 12, pad + 10);
-
-    // Music & Effects toggles neatly tucked below leaderboard panel
-    this.hudRefs.sfxBtn.container.setPosition(rightEdge - pad - 29, pad + 168);
-    this.hudRefs.musicBtn.container.setPosition(rightEdge - pad - 95, pad + 168);
-
-    respawnText.setPosition(width * 0.5, height * 0.5);
-    hintText.setPosition(width * 0.5, height - 14);
-
-    modal.setPosition(width * 0.5, height * 0.5);
-    dim.setSize(width, height);
-    card.clear();
-    card.fillStyle(0xf3dfc0, 1);
-    card.lineStyle(6, 0x3a2430, 1);
-    card.fillRoundedRect(-210, -170, 420, 360, 26);
-    card.strokeRoundedRect(-210, -170, 420, 360, 26);
-  }
-
   applyCameraLayout() {
     const { width, height } = this.scale;
     const effectiveW = Math.min(width, height * CONFIG.MAX_DESKTOP_ASPECT);
-    const zoomX = effectiveW / CONFIG.BASE_VIEW_WIDTH;
-    const zoomY = height / CONFIG.BASE_VIEW_HEIGHT;
-    const zoom = Phaser.Math.Clamp(Math.min(zoomX, zoomY), CONFIG.CAMERA_ZOOM_MIN, CONFIG.CAMERA_ZOOM_MAX);
+    const zoom = Phaser.Math.Clamp(
+      Math.min(effectiveW / CONFIG.BASE_VIEW_WIDTH, height / CONFIG.BASE_VIEW_HEIGHT),
+      CONFIG.CAMERA_ZOOM_MIN,
+      CONFIG.CAMERA_ZOOM_MAX
+    );
     this.cameras.main.setZoom(zoom);
+
+    if (this.rushOverlay) {
+      this.rushOverlay.clear();
+      this.rushOverlay.lineStyle(18, 0xff7043, 0.42);
+      this.rushOverlay.strokeRect(0, 0, width, height);
+    }
   }
 
   handleResize() {
     this.applyCameraLayout();
-    this.layoutHud();
+  }
+
+  findTouchAutoAimAngle(localChef) {
+    const maxDist = getPanReach(localChef) + CONFIG.TOUCH_AUTOAIM_EXTRA_RANGE;
+    let best = null;
+    let bestDSq = maxDist * maxDist;
+    for (const c of this.session.state.chefs) {
+      if (!c.alive || c.id === localChef.id) continue;
+      const d = distSq(localChef.x, localChef.y, c.x, c.y);
+      if (d < bestDSq) {
+        bestDSq = d;
+        best = c;
+      }
+    }
+    if (best) {
+      return Math.atan2(best.y - localChef.y, best.x - localChef.x);
+    }
+    if (Math.hypot(this.touchInput.mx, this.touchInput.my) > 0.1) {
+      return Math.atan2(this.touchInput.my, this.touchInput.mx);
+    }
+    return localChef.angle;
   }
 
   readLocalInput() {
     const localChef = this.session.getChefById(this.localId);
-    if (!localChef || !localChef.alive || this.session.state.phase !== MATCH_PHASE.PLAYING) {
+    if (!localChef || !localChef.alive || this.session.state.phase === MATCH_PHASE.ROUND_OVER) {
       this.pendingSwingClick = false;
+      this.touchInput.swingPending = false;
       return { mx: 0, my: 0, angle: localChef ? localChef.angle : 0, swing: false };
     }
 
-    // Aim using current pointer in world space
+    // Touch input path (with auto-aim at nearest chef)
+    if (this.touchInput.active) {
+      const mx = this.touchInput.mx;
+      const my = this.touchInput.my;
+      const angle = this.findTouchAutoAimAngle(localChef);
+      const swing = this.touchInput.swingPending || this.touchInput.swing;
+      this.touchInput.swingPending = false;
+      if (Math.hypot(mx, my) > 0.15) this.hasMovedOnce = true;
+      if (swing) this.hasSwungOnce = true;
+      return { mx, my, angle, swing };
+    }
+
     const pointer = this.input.activePointer;
     if (this.pointerActive && pointer) {
       this.cameras.main.getWorldPoint(pointer.x, pointer.y, this.mouseWorld);
@@ -437,9 +361,7 @@ export class GameScene extends Phaser.Scene {
       const dx = this.mouseWorld.x - localChef.x;
       const dy = this.mouseWorld.y - localChef.y;
       const dist = Math.hypot(dx, dy);
-      if (dist > 4) {
-        angle = Math.atan2(dy, dx);
-      }
+      if (dist > 4) angle = Math.atan2(dy, dx);
       if (dist > CONFIG.MOUSE_DEADZONE) {
         const speedFactor = Phaser.Math.Clamp(
           (dist - CONFIG.MOUSE_DEADZONE) / (CONFIG.MOUSE_FULL_SPEED_DIST - CONFIG.MOUSE_DEADZONE),
@@ -458,25 +380,36 @@ export class GameScene extends Phaser.Scene {
       this.keys.swing.isDown;
     this.pendingSwingClick = false;
 
+    if (Math.hypot(mx, my) > 0.15) this.hasMovedOnce = true;
+    if (swing) this.hasSwungOnce = true;
+
     return { mx, my, angle, swing };
   }
 
   restartRound() {
+    this.hitstopTimer = 0;
     this.session.startNewRound();
-    if (this.hudRefs?.modal) {
-      this.hudRefs.modal.setVisible(false);
-    }
-    if (this.audio) {
+    for (const s of this.splats) s.sprite.destroy();
+    this.splats = [];
+    this.syncViews(true);
+    this.events.emit('hud:reset');
+    if (this.session.state.phase === MATCH_PHASE.COUNTDOWN) {
+      this.events.emit('hud:countdown', this.session.state.countdownBeat);
+      if (this.audio) this.audio.play('countdown');
+    } else if (this.audio) {
       this.audio.play('start');
     }
-    this.syncViews(true);
-    this.updateHud();
+  }
+
+  returnToMenu() {
+    this.scene.stop('UIScene');
+    this.scene.start('MenuScene');
   }
 
   createChefView(chef) {
     const isLocal = chef.id === this.localId;
 
-    const ring = this.add.graphics().setDepth(CONFIG.CHEF_DEPTH - 2);
+    const ring = this.add.graphics().setDepth(CONFIG.CHEF_DEPTH - 3);
     if (isLocal) {
       ring.lineStyle(5, CONFIG.RING_COLOR, 0.95);
       ring.strokeCircle(0, 0, CONFIG.CHEF_RADIUS + 14);
@@ -484,10 +417,20 @@ export class GameScene extends Phaser.Scene {
       ring.setVisible(false);
     }
 
-    const shieldRing = this.add.graphics().setDepth(CONFIG.CHEF_DEPTH - 1);
-    shieldRing.lineStyle(4, CONFIG.SHIELD_RING_COLOR, 0.9);
+    const aura = this.add.graphics().setDepth(CONFIG.CHEF_DEPTH - 2);
+    const shieldRing = this.add.graphics().setDepth(CONFIG.CHEF_DEPTH + 4);
+    shieldRing.lineStyle(5, CONFIG.SHIELD_RING_COLOR, 0.95);
+    shieldRing.fillStyle(CONFIG.SHIELD_RING_COLOR, 0.16);
+    shieldRing.fillCircle(0, 0, CONFIG.CHEF_RADIUS + 20);
     shieldRing.strokeCircle(0, 0, CONFIG.CHEF_RADIUS + 20);
     shieldRing.setVisible(false);
+
+    const protectRing = this.add.graphics().setDepth(CONFIG.CHEF_DEPTH - 1);
+    protectRing.lineStyle(4, 0xffffff, 0.85);
+    protectRing.strokeCircle(0, 0, CONFIG.CHEF_RADIUS + 24);
+    protectRing.setVisible(false);
+
+    const swingArc = this.add.graphics().setDepth(CONFIG.PAN_DEPTH - 1);
 
     const sprite = this.add
       .image(chef.x, chef.y, `chef_${chef.id}`)
@@ -517,19 +460,22 @@ export class GameScene extends Phaser.Scene {
 
     const hpBar = this.add.graphics().setDepth(CONFIG.CHEF_DEPTH + 9);
 
-    return { ring, shieldRing, sprite, pan, label, hpBar };
+    return { ring, aura, shieldRing, protectRing, swingArc, sprite, pan, label, hpBar };
   }
 
-  spawnHitFx(x, y, scale = 0.28) {
+  spawnHitFx(x, y, scale = 0.28, tint = null) {
     const fx = this.add
       .image(x, y, 'fx_hit')
       .setScale(scale * 0.5)
       .setRotation(Math.random() * Math.PI * 2)
       .setDepth(CONFIG.PAN_DEPTH + 6);
+    if (tint !== null) {
+      fx.setTint(tint).setTintMode(Phaser.TintModes.FILL);
+    }
 
     this.tweens.add({
       targets: fx,
-      scale: scale * 1.15,
+      scale: scale * 1.18,
       alpha: 0,
       duration: 210,
       ease: 'Quad.easeOut',
@@ -537,72 +483,324 @@ export class GameScene extends Phaser.Scene {
     });
   }
 
+  spawnSplat(x, y, big = false) {
+    const key = Math.random() < 0.55 ? 'splat_tomato' : 'splat_sauce';
+    const sprite = this.add
+      .image(x, y, key)
+      .setScale(big ? 0.44 : 0.28)
+      .setRotation(Math.random() * Math.PI * 2)
+      .setAlpha(0.88)
+      .setDepth(2);
+
+    this.splats.push({ sprite, age: 0 });
+    while (this.splats.length > CONFIG.MAX_SPLATS) {
+      const oldest = this.splats.shift();
+      oldest.sprite.destroy();
+    }
+
+    if (this.audio) {
+      this.audio.play('splat', x, y);
+    }
+  }
+
+  spawnPopup(x, y, text, color = '#ffe066', size = 20) {
+    const t = this.add
+      .text(x, y, text, {
+        fontFamily: 'Trebuchet MS, Segoe UI, system-ui, sans-serif',
+        fontSize: `${size}px`,
+        fontStyle: 'bold',
+        color,
+        stroke: '#3a2430',
+        strokeThickness: 5,
+      })
+      .setOrigin(0.5)
+      .setDepth(CONFIG.CHEF_DEPTH + 20);
+
+    this.tweens.add({
+      targets: t,
+      y: y - 44,
+      alpha: 0,
+      duration: 720,
+      ease: 'Quad.easeOut',
+      onComplete: () => t.destroy(),
+    });
+  }
+
+  spawnFreezeWave(x, y, radius) {
+    const ring = this.add.graphics().setDepth(15);
+    ring.lineStyle(10, 0x7ad3f0, 0.9);
+    ring.fillStyle(0x7ad3f0, 0.2);
+    ring.fillCircle(0, 0, radius);
+    ring.strokeCircle(0, 0, radius);
+    ring.setPosition(x, y).setScale(0.15);
+
+    this.tweens.add({
+      targets: ring,
+      scale: 1.05,
+      alpha: 0,
+      duration: 420,
+      ease: 'Quad.easeOut',
+      onComplete: () => ring.destroy(),
+    });
+  }
+
   handleSimEvents(events) {
+    const localChef = this.session.getChefById(this.localId);
+
     for (const ev of events) {
-      if (ev.type === SIM_EVENT.SWING_STARTED) {
-        if (this.audio) this.audio.play('swing', ev.x, ev.y);
-      } else if (ev.type === SIM_EVENT.INGREDIENT_COLLECTED) {
-        if (this.audio && ev.chefId === this.localId) {
-          this.audio.play('collect');
+      switch (ev.type) {
+        case SIM_EVENT.COUNTDOWN:
+          this.events.emit('hud:countdown', ev.beat);
+          if (this.audio) this.audio.play('countdown');
+          break;
+        case SIM_EVENT.MATCH_STARTED:
+          this.events.emit('hud:countdown', 0);
+          if (this.audio) this.audio.play('start');
+          break;
+        case SIM_EVENT.RUSH_START:
+          this.events.emit('hud:rush');
+          break;
+        case SIM_EVENT.SWING_STARTED:
+          if (this.audio) this.audio.play('swing', ev.x, ev.y);
+          break;
+        case SIM_EVENT.INGREDIENT_COLLECTED:
+          if (ev.chefId === this.localId) {
+            if (this.audio) this.audio.play('collect');
+            this.spawnPopup(
+              ev.x,
+              ev.y - 16,
+              `+${ev.points}`,
+              ev.isGolden ? '#ffd54f' : '#ffffff',
+              ev.isGolden ? 24 : 18
+            );
+          }
+          break;
+        case SIM_EVENT.POWERUP_COLLECTED: {
+          if (this.audio) this.audio.playPowerup(ev.powerupType, ev.x, ev.y);
+          if (ev.chefId === this.localId) {
+            const label =
+              ev.powerupType === 'health'
+                ? `+${CONFIG.POWERUPS.HEALTH_AMOUNT} HP`
+                : ev.powerupType.replace('_', ' ').toUpperCase() + '!';
+            this.spawnPopup(ev.x, ev.y - 24, label, '#ffe066', 22);
+          }
+          break;
         }
-      } else if (ev.type === SIM_EVENT.HIT) {
-        this.spawnHitFx(ev.x, ev.y, 0.28);
-        if (this.audio) this.audio.play('hit', ev.x, ev.y);
-      } else if (ev.type === SIM_EVENT.DEFEAT) {
-        this.spawnHitFx(ev.x, ev.y, 0.52);
-        if (this.audio) this.audio.play('defeat', ev.x, ev.y);
-      } else if (ev.type === SIM_EVENT.RESPAWN) {
-        if (this.audio && ev.chefId === this.localId) {
-          this.audio.play('respawn');
+        case SIM_EVENT.FREEZE_WAVE:
+          this.spawnFreezeWave(ev.x, ev.y, ev.radius);
+          break;
+        case SIM_EVENT.SHIELD_BLOCKED:
+          this.spawnHitFx(ev.x, ev.y, 0.34, CONFIG.SHIELD_RING_COLOR);
+          if (this.audio) this.audio.play('shield', ev.x, ev.y);
+          if (ev.victimId === this.localId || ev.attackerId === this.localId) {
+            this.spawnPopup(ev.x, ev.y - 20, 'BLOCKED!', '#7ad3f0', 22);
+            this.cameras.main.shake(90, 0.003);
+          }
+          break;
+        case SIM_EVENT.HIT:
+          this.spawnHitFx(ev.x, ev.y, 0.3);
+          this.spawnSplat(ev.x, ev.y, false);
+          if (this.audio) this.audio.play('hit', ev.x, ev.y);
+          if (ev.attackerId === this.localId || ev.victimId === this.localId) {
+            this.hitstopTimer = Math.max(this.hitstopTimer, CONFIG.HITSTOP_HIT_SEC);
+            this.cameras.main.shake(CONFIG.SHAKE_HIT_MS, CONFIG.SHAKE_HIT_INTENSITY);
+            this.spawnPopup(
+              ev.x,
+              ev.y - 18,
+              `-${ev.damage}`,
+              ev.victimId === this.localId ? '#ff5252' : '#ffe066',
+              21
+            );
+          }
+          break;
+        case SIM_EVENT.STOVE_HIT:
+          this.spawnHitFx(ev.x, ev.y, 0.24, 0xff7043);
+          if (this.audio) this.audio.play('fire', ev.x, ev.y);
+          if (ev.chefId === this.localId) {
+            this.spawnPopup(ev.x, ev.y - 22, `-${ev.damage}`, '#ff7043', 19);
+            this.cameras.main.shake(80, 0.0035);
+          }
+          break;
+        case SIM_EVENT.FIRE_TICK:
+          if (ev.chefId === this.localId) {
+            this.spawnPopup(ev.x, ev.y - 22, `-${ev.damage}`, '#ff8a34', 18);
+          }
+          break;
+        case SIM_EVENT.DEFEAT:
+          this.spawnHitFx(ev.x, ev.y, 0.56);
+          this.spawnSplat(ev.x, ev.y, true);
+          if (this.audio) this.audio.play('defeat', ev.x, ev.y);
+          if (ev.attackerId === this.localId) {
+            this.hitstopTimer = Math.max(this.hitstopTimer, CONFIG.HITSTOP_DEFEAT_SEC);
+            this.cameras.main.shake(CONFIG.SHAKE_DEFEAT_MS, CONFIG.SHAKE_DEFEAT_INTENSITY);
+            this.spawnPopup(ev.x, ev.y - 28, `+${CONFIG.KILL_SCORE} KO!`, '#ffe066', 28);
+          } else if (ev.victimId === this.localId) {
+            this.cameras.main.shake(CONFIG.SHAKE_DEFEAT_MS, CONFIG.SHAKE_DEFEAT_INTENSITY);
+          }
+          break;
+        case SIM_EVENT.STREAK:
+          if (ev.chefId === this.localId) {
+            this.events.emit('hud:streak', ev.count);
+          }
+          break;
+        case SIM_EVENT.RESPAWN:
+          if (ev.chefId === this.localId && this.audio) {
+            this.audio.play('respawn');
+          }
+          break;
+        case SIM_EVENT.ROUND_OVER: {
+          if (this.audio) {
+            this.audio.play(ev.winnerId === this.localId ? 'win' : 'lose');
+          }
+          this.events.emit('hud:round_over', {
+            winnerId: ev.winnerId,
+            ranking: ev.ranking,
+            localScore: localChef ? localChef.score : 0,
+          });
+          break;
         }
-      } else if (ev.type === SIM_EVENT.ROUND_OVER) {
-        if (this.audio) {
-          const youWon = ev.winnerId === this.localId;
-          this.audio.play(youWon ? 'win' : 'lose');
-        }
-        this.showRoundOver(ev.ranking);
+        default:
+          break;
       }
     }
   }
 
-  showRoundOver(ranking) {
-    if (!this.hudRefs) return;
-    const winner = ranking[0];
-    const youWon = winner && winner.id === this.localId;
-    this.hudRefs.modalTitle.setText(youWon ? 'You Won!' : `${winner ? winner.name : 'Chef'} Wins!`);
-
-    const lines = ranking.slice(0, 5).map((r, i) => {
-      const tag = r.isBot ? ' [BOT]' : ' (YOU)';
-      return `${i + 1}. ${r.name}${tag}  —  ${r.score} pts`;
-    });
-    this.hudRefs.modalSub.setText(lines.join('\n'));
-    this.hudRefs.modal.setVisible(true);
-  }
-
-  syncViews(snapCamera = false) {
+  syncViews(snapCamera = false, frameDt = 1 / 60) {
     const state = this.session.state;
+    const elapsed = state.elapsed;
 
-    // Ingredients
+    // Obstacle ambient animation
+    for (const st of this.stoveGlows) {
+      st.glow.setAlpha(0.45 + Math.sin(elapsed * 5 + st.phase) * 0.35);
+    }
+    for (const pb of this.potBubbles) {
+      const b = pb.bubble;
+      b.clear();
+      for (let i = 0; i < 3; i++) {
+        const t = ((elapsed * 0.9 + pb.phase + i * 0.33) % 1);
+        const a = pb.phase + i * 2.1;
+        const bx = pb.x + Math.cos(a) * pb.radius * 0.48;
+        const by = pb.y + Math.sin(a) * pb.radius * 0.48;
+        b.lineStyle(2.5, 0xfff3d1, (1 - t) * 0.65);
+        b.strokeCircle(bx, by, 5 + t * 14);
+      }
+    }
+
+    // Splats fade-out (real-time across 60/120/144 Hz displays)
+    for (let i = this.splats.length - 1; i >= 0; i--) {
+      const sp = this.splats[i];
+      sp.age += frameDt * 1000;
+      const ratio = 1 - sp.age / CONFIG.SPLAT_LIFETIME_MS;
+      if (ratio <= 0) {
+        sp.sprite.destroy();
+        this.splats.splice(i, 1);
+      } else {
+        sp.sprite.setAlpha(Math.min(0.88, ratio * 1.4));
+      }
+    }
+
+    // Fire patches
+    const fIds = new Set();
+    for (const fp of state.firePatches) {
+      fIds.add(fp.id);
+      let v = this.fireViews.get(fp.id);
+      if (!v) {
+        v = this.add.graphics().setDepth(4);
+        v.fillStyle(0xff5722, 0.55);
+        v.fillCircle(0, 0, fp.radius);
+        v.fillStyle(0xffc107, 0.58);
+        v.fillCircle(0, 0, fp.radius * 0.6);
+        v.lineStyle(3, 0xff9800, 0.7);
+        v.strokeCircle(0, 0, fp.radius);
+        this.fireViews.set(fp.id, v);
+      }
+      const pulse = 0.92 + Math.sin(elapsed * 16 + fp.id) * 0.08;
+      v.setPosition(fp.x, fp.y).setScale(pulse).setAlpha(Math.min(1, fp.life / 0.8));
+    }
+    for (const [id, v] of this.fireViews) {
+      if (!fIds.has(id)) {
+        v.destroy();
+        this.fireViews.delete(id);
+      }
+    }
+
+    // Ingredients (+ golden rush sparkle halo)
     const activeIngIds = new Set();
     for (const ing of state.ingredients) {
       activeIngIds.add(ing.id);
-      let view = this.ingredientViews.get(ing.id);
-      if (!view) {
-        view = this.add
+      let obj = this.ingredientViews.get(ing.id);
+      if (!obj) {
+        const sprite = this.add
           .image(ing.x, ing.y, `ing_${ing.type}`)
           .setDisplaySize(CONFIG.INGREDIENT_DISPLAY_SIZE, CONFIG.INGREDIENT_DISPLAY_SIZE)
           .setDepth(5);
-        this.ingredientViews.set(ing.id, view);
+        let halo = null;
+        if (ing.isGolden) {
+          halo = this.add.graphics().setDepth(4);
+          halo.fillStyle(CONFIG.RUSH_GOLD_COLOR, 0.35);
+          halo.fillCircle(0, 0, 29);
+          halo.lineStyle(3, 0xfff8e1, 0.9);
+          halo.strokeCircle(0, 0, 29);
+        }
+        obj = { sprite, halo };
+        this.ingredientViews.set(ing.id, obj);
       }
-      const bob = Math.sin(state.elapsed * 3.5 + ing.bobOffset) * 3.5;
-      view.setPosition(ing.x, ing.y + bob);
-      view.setAlpha(ing.pickupDelay > 0 ? 0.65 : 1);
+      const bob = Math.sin(elapsed * 3.5 + ing.bobOffset) * 3.5;
+      obj.sprite.setPosition(ing.x, ing.y + bob).setAlpha(ing.pickupDelay > 0 ? 0.65 : 1);
+      if (obj.halo) {
+        const s = 0.95 + Math.sin(elapsed * 8 + ing.bobOffset) * 0.14;
+        obj.halo.setPosition(ing.x, ing.y + bob).setScale(s);
+      }
     }
-    for (const [id, view] of this.ingredientViews) {
+    for (const [id, obj] of this.ingredientViews) {
       if (!activeIngIds.has(id)) {
-        view.destroy();
+        obj.sprite.destroy();
+        if (obj.halo) obj.halo.destroy();
         this.ingredientViews.delete(id);
       }
+    }
+
+    // Power-ups
+    const activePuIds = new Set();
+    for (const pu of state.powerups) {
+      activePuIds.add(pu.id);
+      let obj = this.powerupViews.get(pu.id);
+      if (!obj) {
+        const col = POWERUP_COLORS[pu.type] || 0xffffff;
+        const aura = this.add.graphics().setDepth(5);
+        aura.fillStyle(col, 0.25);
+        aura.fillCircle(0, 0, 34);
+        aura.lineStyle(3, col, 0.85);
+        aura.strokeCircle(0, 0, 34);
+        const sprite = this.add
+          .image(pu.x, pu.y, `power_${pu.type}`)
+          .setDisplaySize(CONFIG.POWERUPS.DISPLAY_SIZE, CONFIG.POWERUPS.DISPLAY_SIZE)
+          .setDepth(6);
+        obj = { sprite, aura };
+        this.powerupViews.set(pu.id, obj);
+      }
+      const bob = Math.sin(elapsed * 4.2 + pu.bobOffset) * 4.5;
+      const pulse = 0.94 + Math.sin(elapsed * 6 + pu.bobOffset) * 0.1;
+      obj.sprite.setPosition(pu.x, pu.y + bob);
+      obj.aura.setPosition(pu.x, pu.y + bob).setScale(pulse);
+    }
+    for (const [id, obj] of this.powerupViews) {
+      if (!activePuIds.has(id)) {
+        obj.sprite.destroy();
+        obj.aura.destroy();
+        this.powerupViews.delete(id);
+      }
+    }
+
+    // Leader crown tracking
+    const ranking = this.session.getLeaderboard();
+    const leader = ranking.find((c) => c.alive && c.score > 0) || null;
+    if (leader) {
+      this.crownSprite
+        .setVisible(true)
+        .setPosition(leader.x, leader.y - 84 + Math.sin(elapsed * 5) * 4);
+    } else {
+      this.crownSprite.setVisible(false);
     }
 
     // Chefs
@@ -620,7 +818,10 @@ export class GameScene extends Phaser.Scene {
       view.label.setVisible(visible);
       view.hpBar.setVisible(visible);
       view.ring.setVisible(visible && chef.id === this.localId);
-      view.shieldRing.setVisible(visible && chef.spawnProtect > 0);
+      view.shieldRing.setVisible(visible && chef.hasShield);
+      view.protectRing.setVisible(visible && chef.spawnProtect > 0);
+      view.aura.setVisible(visible);
+      view.swingArc.clear();
 
       if (!visible) continue;
 
@@ -630,28 +831,68 @@ export class GameScene extends Phaser.Scene {
         .setRotation(chef.angle)
         .setScale(baseChefScale * (1 + bob), baseChefScale * (1 - bob * 0.6));
 
-      // Phaser 4 TintModes API (setTintFill is deprecated no-op in Phaser 4)
+      // Phaser 4 TintModes API (hit flash > freeze tint > normal)
       if (chef.hitFlash > 0) {
         view.sprite.setTint(0xffffff).setTintMode(Phaser.TintModes.FILL);
+      } else if (chef.freezeTimer > 0) {
+        view.sprite.setTint(CONFIG.FREEZE_TINT_COLOR).setTintMode(Phaser.TintModes.MULTIPLY);
       } else {
         view.sprite.clearTint().setTintMode(Phaser.TintModes.MULTIPLY);
       }
 
       view.sprite.setAlpha(
-        chef.spawnProtect > 0 ? 0.72 + Math.sin(state.elapsed * 20) * 0.2 : 1
+        chef.spawnProtect > 0 ? 0.72 + Math.sin(elapsed * 20) * 0.2 : 1
       );
 
-      // Exact pan pose matching pure simulation hitbox
+      // Magnet / Fire ambient ring
+      view.aura.clear();
+      if (chef.magnetTimer > 0) {
+        view.aura.lineStyle(3, CONFIG.MAGNET_RING_COLOR, 0.45 + Math.sin(elapsed * 8) * 0.15);
+        view.aura.strokeCircle(chef.x, chef.y, CONFIG.POWERUPS.MAGNET_RADIUS * (0.85 + Math.sin(elapsed * 6) * 0.04));
+      }
+      if (chef.fireTimer > 0) {
+        view.aura.lineStyle(4, 0xff7043, 0.6);
+        view.aura.strokeCircle(chef.x, chef.y, CONFIG.CHEF_RADIUS + 18 + Math.sin(elapsed * 14) * 3);
+      }
+
+      // Pan pose + giant pan tint
       const pose = getPanWorldPose(chef);
       view.pan
         .setPosition(pose.pivotX, pose.pivotY)
         .setRotation(pose.panAngle)
         .setScale(pose.scale);
+      if (chef.giantPanTimer > 0) {
+        view.pan.setTint(0xffe082).setTintMode(Phaser.TintModes.MULTIPLY);
+      } else {
+        view.pan.clearTint().setTintMode(Phaser.TintModes.MULTIPLY);
+      }
+
+      // Swing arc smear crescent matching exact pan head radius
+      if (chef.swingActive) {
+        const t = chef.swingTimer / CONFIG.SWING_DURATION;
+        if (t >= CONFIG.SWING_ACTIVE_START && t <= CONFIG.SWING_ACTIVE_END) {
+          view.swingArc.lineStyle(Math.max(10, pose.headRadius * 0.62), 0xffffff, (1 - t) * 0.42);
+          view.swingArc.beginPath();
+          view.swingArc.arc(
+            pose.pivotX,
+            pose.pivotY,
+            pose.centerDist,
+            pose.panAngle,
+            pose.panAngle + 0.65,
+            false
+          );
+          view.swingArc.strokePath();
+        }
+      }
 
       view.ring.setPosition(chef.x, chef.y);
+      if (chef.hasShield) {
+        const sp = 0.98 + Math.sin(elapsed * 8) * 0.04;
+        view.shieldRing.setPosition(chef.x, chef.y).setScale(sp);
+      }
       if (chef.spawnProtect > 0) {
-        const pulse = 0.96 + Math.sin(state.elapsed * 14) * 0.08;
-        view.shieldRing.setPosition(chef.x, chef.y).setScale(pulse);
+        const pp = 0.95 + Math.sin(elapsed * 14) * 0.08;
+        view.protectRing.setPosition(chef.x, chef.y).setScale(pp);
       }
 
       view.label.setPosition(chef.x, chef.y - 54);
@@ -668,12 +909,15 @@ export class GameScene extends Phaser.Scene {
       view.hpBar.fillRoundedRect(bx, by, bw * hpRatio, bh, 3);
     }
 
-    // Smooth camera follow on local player & keep spatial audio listener synced
+    // Subtle Final Rush warm border pulse
+    if (this.rushOverlay) {
+      this.rushOverlay.setAlpha(state.rushActive ? 0.35 + Math.sin(elapsed * 5) * 0.2 : 0);
+    }
+
+    // Camera follow & listener sync
     const localChef = this.session.getChefById(this.localId);
     if (localChef) {
-      if (this.audio) {
-        this.audio.setListener(localChef.x, localChef.y);
-      }
+      if (this.audio) this.audio.setListener(localChef.x, localChef.y);
       if (snapCamera) {
         this.cameras.main.centerOn(localChef.x, localChef.y);
       } else {
@@ -686,58 +930,46 @@ export class GameScene extends Phaser.Scene {
     }
   }
 
-  updateHud() {
-    if (!this.hudRefs) return;
-    const localChef = this.session.getChefById(this.localId);
-    const state = this.session.state;
-
-    if (localChef) {
-      const ratio = Phaser.Math.Clamp(localChef.hp / localChef.maxHp, 0, 1);
-      const cropW = Math.max(0, 296 * ratio);
-      this.hudRefs.hpFill.setCrop(0, 0, cropW, 24);
-      this.hudRefs.hpText.setText(`${Math.ceil(localChef.hp)} / ${localChef.maxHp}`);
-      this.hudRefs.scoreText.setText(`Score: ${localChef.score}`);
-      this.hudRefs.panText.setText(`Pan: ${Math.round(localChef.panScale * 100)}%`);
-
-      if (!localChef.alive && state.phase === MATCH_PHASE.PLAYING) {
-        this.hudRefs.respawnText.setText(`Respawning in ${Math.max(1, Math.ceil(localChef.respawnTimer))}...`);
-        this.hudRefs.respawnText.setVisible(true);
-      } else {
-        this.hudRefs.respawnText.setVisible(false);
-      }
-    }
-
-    this.hudRefs.clockText.setText(formatClock(state.timeRemaining));
-
-    const ranking = this.session.getLeaderboard();
-    const lines = ranking.slice(0, 5).map((c, i) => {
-      const mark = c.id === this.localId ? '▸ ' : `${i + 1}. `;
-      const name = c.name.length > 11 ? c.name.slice(0, 10) + '…' : c.name;
-      return `${mark}${name}: ${c.score}`;
-    });
-    const myRank = ranking.findIndex((c) => c.id === this.localId);
-    if (myRank >= 5 && localChef) {
-      lines.push(`▸ #${myRank + 1} You: ${localChef.score}`);
-    }
-    this.hudRefs.lbText.setText(lines.join('\n'));
-  }
-
   update(_time, delta) {
     if (this.pausedByPlatform) return;
 
     const frameDt = Math.min(delta / 1000, CONFIG.MAX_FRAME_DT);
+
+    // Brief micro-hitstop for meaty pan hits
+    if (this.hitstopTimer > 0) {
+      this.hitstopTimer = Math.max(0, this.hitstopTimer - frameDt);
+      return;
+    }
+
     const input = this.readLocalInput();
     const events = this.session.step(frameDt, input);
     if (events.length > 0) {
       this.handleSimEvents(events);
     }
 
-    this.syncViews(false);
-
-    this.hudThrottle += frameDt;
-    if (this.hudThrottle >= 0.08) {
-      this.hudThrottle = 0;
-      this.updateHud();
+    // Subtle speed boost afterimage ghosts
+    this.speedEchoTimer += frameDt;
+    if (this.speedEchoTimer >= 0.08) {
+      this.speedEchoTimer = 0;
+      for (const chef of this.session.state.chefs) {
+        if (!chef.alive || !chef.moving || chef.speedTimer <= 0) continue;
+        const ghost = this.add
+          .image(chef.x, chef.y, `chef_${chef.id}`)
+          .setDisplaySize(CONFIG.CHEF_DISPLAY_SIZE, CONFIG.CHEF_DISPLAY_SIZE)
+          .setRotation(chef.angle)
+          .setTint(0x29b6f6)
+          .setTintMode(Phaser.TintModes.FILL)
+          .setAlpha(0.32)
+          .setDepth(CONFIG.CHEF_DEPTH - 4);
+        this.tweens.add({
+          targets: ghost,
+          alpha: 0,
+          duration: 240,
+          onComplete: () => ghost.destroy(),
+        });
+      }
     }
+
+    this.syncViews(false, frameDt);
   }
 }

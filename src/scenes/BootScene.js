@@ -1,14 +1,17 @@
 import Phaser from 'phaser';
 import { CONFIG } from '../config.js';
-import { INGREDIENT_TYPES } from '../game/constants.js';
-import { makeChef } from '../game/chef.js';
+import { INGREDIENT_TYPES, POWERUP_TYPES, OBSTACLE_TYPES } from '../game/constants.js';
+import { makeChef, CUISINES } from '../game/chef.js';
 import { setLoadingProgress } from '../net/bridge.js';
 
-function loadSvgDataUrlTexture(scene, key, dataUrl) {
+export function loadSvgDataUrlTexture(scene, key, dataUrl, replace = false) {
   return new Promise((resolve, reject) => {
     if (scene.textures.exists(key)) {
-      resolve();
-      return;
+      if (!replace) {
+        resolve();
+        return;
+      }
+      scene.textures.remove(key);
     }
     const img = new Image();
     img.onload = () => {
@@ -35,9 +38,9 @@ export class BootScene extends Phaser.Scene {
     const cy = height * 0.5;
 
     this.add
-      .text(cx, cy - 42, CONFIG.GAME_TITLE, {
+      .text(cx, cy - 44, CONFIG.GAME_TITLE, {
         fontFamily: 'Trebuchet MS, Segoe UI, system-ui, sans-serif',
-        fontSize: '40px',
+        fontSize: '42px',
         fontStyle: 'bold',
         color: '#ffe066',
         stroke: '#3a2430',
@@ -57,11 +60,12 @@ export class BootScene extends Phaser.Scene {
       setLoadingProgress(val * 85);
     });
 
-    // Core M1 assets
+    // World & combat
     this.load.svg('floor_arena', './assets/floor_arena.svg', {
       width: CONFIG.FLOOR_TILE_SIZE,
       height: CONFIG.FLOOR_TILE_SIZE,
     });
+    this.load.svg('floor_tile', './assets/floor_tile.svg', { width: 256, height: 256 });
     this.load.svg('wall_edge', './assets/wall_edge.svg', {
       width: CONFIG.WALL_TILE_WIDTH,
       height: CONFIG.WALL_TILE_HEIGHT,
@@ -70,27 +74,29 @@ export class BootScene extends Phaser.Scene {
       width: CONFIG.PAN_SVG.WIDTH,
       height: CONFIG.PAN_SVG.HEIGHT,
     });
-    this.load.svg('fx_hit', './assets/fx_hit.svg', {
-      width: 256,
-      height: 256,
-    });
-    this.load.svg('ui_crown', './assets/ui_crown.svg', {
-      width: 256,
-      height: 256,
-    });
-    this.load.svg('ui_button', './assets/ui_button.svg', {
-      width: 400,
-      height: 144,
-    });
-    this.load.svg('ui_bar_back', './assets/ui_bar_back.svg', {
-      width: 320,
-      height: 48,
-    });
-    this.load.svg('ui_bar_fill', './assets/ui_bar_fill.svg', {
-      width: 296,
-      height: 24,
-    });
 
+    // FX & decals
+    this.load.svg('fx_hit', './assets/fx_hit.svg', { width: 256, height: 256 });
+    this.load.svg('splat_tomato', './assets/splat_tomato.svg', { width: 256, height: 256 });
+    this.load.svg('splat_sauce', './assets/splat_sauce.svg', { width: 256, height: 256 });
+
+    // UI
+    this.load.svg('ui_crown', './assets/ui_crown.svg', { width: 256, height: 256 });
+    this.load.svg('ui_button', './assets/ui_button.svg', { width: 400, height: 144 });
+    this.load.svg('ui_bar_back', './assets/ui_bar_back.svg', { width: 320, height: 48 });
+    this.load.svg('ui_bar_fill', './assets/ui_bar_fill.svg', { width: 296, height: 24 });
+    this.load.svg('ui_joystick_base', './assets/ui_joystick_base.svg', { width: 256, height: 256 });
+    this.load.svg('ui_joystick_knob', './assets/ui_joystick_knob.svg', { width: 128, height: 128 });
+
+    // Static cuisine icons for MenuScene picker
+    for (const cuisine of Object.keys(CUISINES)) {
+      this.load.svg(`chef_icon_${cuisine}`, `./assets/chef_${cuisine}.svg`, {
+        width: 128,
+        height: 128,
+      });
+    }
+
+    // Ingredients
     for (const type of INGREDIENT_TYPES) {
       this.load.svg(`ing_${type}`, `./assets/ingredient_${type}.svg`, {
         width: 128,
@@ -98,7 +104,23 @@ export class BootScene extends Phaser.Scene {
       });
     }
 
-    // Load all 22 audio keys as [ogg, mp3] per AUDIO.md
+    // Power-ups
+    for (const type of POWERUP_TYPES) {
+      this.load.svg(`power_${type}`, `./assets/power_${type}.svg`, {
+        width: 128,
+        height: 128,
+      });
+    }
+
+    // Obstacles
+    for (const type of Object.values(OBSTACLE_TYPES)) {
+      this.load.svg(`obs_${type}`, `./assets/obstacle_${type}.svg`, {
+        width: 256,
+        height: 256,
+      });
+    }
+
+    // All 22 audio keys as [ogg, mp3] per AUDIO.md
     for (const key of CONFIG.AUDIO.KEYS) {
       this.load.audio(key, [
         `./assets/audio/${key}.ogg`,
@@ -108,24 +130,29 @@ export class BootScene extends Phaser.Scene {
   }
 
   async create() {
-    // Deterministic roster IDs for M1 offline match
-    const rosterIds = ['player_local'];
-    for (let i = 0; i < CONFIG.MAX_CHEFS - 1; i++) {
-      rosterIds.push(`bot_${i + 1}`);
+    const preferredCuisine = this.registry.get('preferredCuisine') || null;
+    const jobs = [];
+
+    // Local player chef texture
+    const localArt = makeChef('player_local', preferredCuisine || undefined);
+    jobs.push(loadSvgDataUrlTexture(this, 'chef_player_local', localArt.url, true));
+
+    // Match bots + MenuScene live demo bots
+    for (let i = 1; i <= CONFIG.MAX_CHEFS; i++) {
+      const botId = `bot_${i}`;
+      jobs.push(loadSvgDataUrlTexture(this, `chef_${botId}`, makeChef(botId).url));
+      const demoId = `demo_${i}`;
+      jobs.push(loadSvgDataUrlTexture(this, `chef_${demoId}`, makeChef(demoId).url));
     }
 
     try {
-      await Promise.all(
-        rosterIds.map((id) => {
-          const chefArt = makeChef(id);
-          return loadSvgDataUrlTexture(this, `chef_${id}`, chefArt.url);
-        })
-      );
+      await Promise.all(jobs);
     } catch (err) {
       console.error('[BootScene] Failed to rasterize chef SVG texture:', err);
     }
 
     setLoadingProgress(100);
-    this.scene.start('GameScene', { localId: 'player_local' });
+    // Do NOT send game_ready here: MenuScene fires it on its first interactive frame.
+    this.scene.start('MenuScene');
   }
 }
