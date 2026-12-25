@@ -281,3 +281,15 @@ export async function bridgeUnlockAchievement(id) {
     return false;
   }
 }
+
+// Guarded mobile haptic feedback (safe no-op on desktop & unsupported browsers)
+export function vibrate(ms = 25) {
+  if (!isTouchDevice()) return;
+  if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+    try {
+      navigator.vibrate(ms);
+    } catch {
+      // Ignore if blocked by browser policy
+    }
+  }
+}

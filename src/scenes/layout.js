@@ -113,6 +113,7 @@ export function computeHudLayout(width, height, safe = { top: 0, right: 0, botto
   const joyScale = shortH ? 0.82 : narrow ? 0.92 : 1;
   const joyRadius = Math.round(CONFIG.TOUCH_JOYSTICK_RADIUS * joyScale);
   const swingRadius = Math.round(CONFIG.TOUCH_SWING_RADIUS * joyScale);
+  const dashRadius = Math.round(CONFIG.TOUCH_DASH_RADIUS * joyScale);
   const touchJoy = {
     x: left + joyRadius + (shortH ? 14 : 16),
     y: bottom - joyRadius - (shortH ? 10 : 18),
@@ -125,8 +126,22 @@ export function computeHudLayout(width, height, safe = { top: 0, right: 0, botto
     radius: swingRadius,
     scale: joyScale,
   };
+  // Small circular DASH button positioned cleanly above SWING (natural thumb arc, zero joy overlap even at 320px!)
+  const touchDash = shortH
+    ? {
+        x: touchSwing.x - swingRadius - dashRadius - 10,
+        y: touchSwing.y + swingRadius - dashRadius - 2,
+        radius: dashRadius,
+        scale: joyScale,
+      }
+    : {
+        x: touchSwing.x - 4,
+        y: touchSwing.y - swingRadius - dashRadius - 14,
+        radius: dashRadius,
+        scale: joyScale,
+      };
 
-  // Minimap: never overlaps pills, buffs, joystick, or swing button!
+  // Minimap: never overlaps pills, buffs, joystick, swing, or dash button!
   const minimapSize = shortH ? 74 : narrow || isTouch ? 86 : CONFIG.MINIMAP_SIZE_DESKTOP;
   const minimap = isTouch
     ? shortH
@@ -134,9 +149,14 @@ export function computeHudLayout(width, height, safe = { top: 0, right: 0, botto
       : { x: right - minimapSize, y: pillY + 24, size: minimapSize }
     : { x: right - minimapSize, y: bottom - minimapSize, size: minimapSize };
 
+  // Compact 2-line Kill Feed ticker
+  const killFeed = narrow
+    ? { x: (left + right) * 0.5, y: top + lbH + 54 }
+    : { x: (left + right) * 0.5, y: top + 58 };
+
   // Banners & onboarding
   const countdownY = height * (shortH ? 0.48 : 0.42);
-  const bannerY = narrow ? buffY + 34 : top + 72;
+  const bannerY = narrow ? buffY + 34 : top + 102;
   const onboardingY = isTouch
     ? shortH
       ? bottom - minimapSize - 22
@@ -160,8 +180,10 @@ export function computeHudLayout(width, height, safe = { top: 0, right: 0, botto
     sfxPill,
     menuPill,
     minimap,
+    killFeed,
     touchJoy,
     touchSwing,
+    touchDash,
     countdownY,
     bannerY,
     onboardingY,

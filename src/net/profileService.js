@@ -1,5 +1,6 @@
 import { CONFIG } from '../config.js';
 import {
+  ACHIEVEMENT_DEFS,
   applyMatchRewardsToProfile,
   canClaimDailyReward,
   claimLocalDailyReward,
@@ -103,6 +104,17 @@ export function createProfileService({ rawProfile = null, fallbackStats = null, 
     return res;
   }
 
+  function unlockLiveAchievement(id) {
+    if (profile.unlockedAchievements.includes(id)) return null;
+    const def = ACHIEVEMENT_DEFS.find((a) => a.id === id);
+    if (!def) return null;
+    profile.unlockedAchievements.push(id);
+    profile.coins += def.coins;
+    bridgeUnlockAchievement(id);
+    persist();
+    return def;
+  }
+
   return {
     get profile() {
       return profile;
@@ -124,6 +136,7 @@ export function createProfileService({ rawProfile = null, fallbackStats = null, 
     claimWelcome,
     claimQuest,
     selectCosmetic,
+    unlockLiveAchievement,
     persist,
   };
 }

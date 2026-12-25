@@ -119,6 +119,7 @@ export function getChefSpeed(chef, inPot = false) {
   let speed = CONFIG.BASE_SPEED * (1 - penalty);
 
   if (chef.speedTimer > 0) speed *= CONFIG.POWERUPS.SPEED_MULT;
+  if (chef.snackSpeedTimer > 0) speed *= CONFIG.SNACK_SPEED_MULT;
   if (chef.freezeTimer > 0) speed *= CONFIG.POWERUPS.FREEZE_SLOW_MULT;
   if (inPot) speed *= CONFIG.OBSTACLES.POT_SPEED_MULTIPLIER;
 

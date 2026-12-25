@@ -56,11 +56,22 @@ function createChefEntity({ id, name, isBot, cuisine, x, y, angle }) {
     swingBuffer: 0,
     swingId: 0,
     hitIds: new Set(),
+    clashIds: new Set(),
     respawnTimer: 0,
     spawnProtect: CONFIG.SPAWN_PROTECT_TIME,
     hitFlash: 0,
     stoveCooldown: 0,
     fireHitCooldown: 0,
+    // Dash / Dodge roll
+    dashTimer: 0,
+    dashCooldown: 0,
+    dashIframes: 0,
+    dashDirX: 1,
+    dashDirY: 0,
+    // Snack combo
+    comboCount: 0,
+    comboTimer: 0,
+    snackSpeedTimer: 0,
     // Power-up states
     hasShield: false,
     speedTimer: 0,
@@ -109,6 +120,8 @@ export function createSimulation({
     ingredients: [],
     powerups: [],
     firePatches: [],
+    stoveFlareState: 'idle', // 'idle' | 'warn' | 'active'
+    stoveFlareTimer: CONFIG.STOVE_FLARE_CYCLE,
     winnerId: null,
   };
 
@@ -207,6 +220,12 @@ export function createSimulation({
     chef.freezeTimer = 0;
     chef.stoveCooldown = 0;
     chef.fireHitCooldown = 0;
+    chef.dashTimer = 0;
+    chef.dashCooldown = 0;
+    chef.dashIframes = 0;
+    chef.comboCount = 0;
+    chef.comboTimer = 0;
+    chef.snackSpeedTimer = 0;
     chef.inPot = false;
   }
 
@@ -245,6 +264,8 @@ export function createSimulation({
     state.ingredients = [];
     state.powerups = [];
     state.firePatches = [];
+    state.stoveFlareState = 'idle';
+    state.stoveFlareTimer = CONFIG.STOVE_FLARE_CYCLE;
     state.nextIngredientId = 1;
     state.nextPowerupId = 1;
     state.nextFirePatchId = 1;
@@ -280,6 +301,7 @@ export function createSimulation({
         chef.swingCooldown = 0;
         chef.swingBuffer = 0;
         chef.hitIds.clear();
+        chef.clashIds.clear();
         chef.respawnTimer = 0;
         chef.spawnProtect = CONFIG.SPAWN_PROTECT_TIME;
         chef.hitFlash = 0;
@@ -330,6 +352,7 @@ export function createSimulation({
     chef.swingBuffer = 0;
     chef.swingId += 1;
     chef.hitIds.clear();
+    chef.clashIds.clear();
     chef.spawnProtect = 0;
 
     chef.kbVx += Math.cos(chef.angle) * CONFIG.SWING_LUNGE_SPEED;
@@ -344,7 +367,7 @@ export function createSimulation({
     });
   }
 
-  function handleDefeat(victim, attacker, events) {
+  function handleDefeat(victim, attacker, events, cause = 'pan') {
     victim.alive = false;
     victim.hp = 0;
     victim.deaths += 1;
@@ -397,7 +420,10 @@ export function createSimulation({
     events.push({
       type: SIM_EVENT.DEFEAT,
       victimId: victim.id,
+      victimName: victim.name,
       attackerId: attacker ? attacker.id : null,
+      attackerName: attacker ? attacker.name : null,
+      cause,
       x: victim.x,
       y: victim.y,
       dropped: dropCount,
@@ -513,11 +539,28 @@ export function createSimulation({
       events.push({ type: SIM_EVENT.RUSH_START });
     }
 
-    // 1. Update fire patches
+    // 1. Update fire patches & flaring stove cycle
     for (let i = state.firePatches.length - 1; i >= 0; i--) {
       state.firePatches[i].life -= safeDt;
       if (state.firePatches[i].life <= 0) {
         state.firePatches.splice(i, 1);
+      }
+    }
+
+    state.stoveFlareTimer -= safeDt;
+    if (state.stoveFlareTimer <= 0) {
+      if (state.stoveFlareState === 'idle') {
+        state.stoveFlareState = 'warn';
+        state.stoveFlareTimer = CONFIG.STOVE_FLARE_WARN;
+        events.push({ type: SIM_EVENT.STOVE_FLARE_WARN });
+      } else if (state.stoveFlareState === 'warn') {
+        state.stoveFlareState = 'active';
+        state.stoveFlareTimer = CONFIG.STOVE_FLARE_DURATION;
+        events.push({ type: SIM_EVENT.STOVE_FLARE_START });
+      } else {
+        state.stoveFlareState = 'idle';
+        state.stoveFlareTimer = CONFIG.STOVE_FLARE_CYCLE;
+        events.push({ type: SIM_EVENT.STOVE_FLARE_END });
       }
     }
 
@@ -562,6 +605,14 @@ export function createSimulation({
       if (chef.freezeTimer > 0) chef.freezeTimer = Math.max(0, chef.freezeTimer - safeDt);
       if (chef.stoveCooldown > 0) chef.stoveCooldown = Math.max(0, chef.stoveCooldown - safeDt);
       if (chef.fireHitCooldown > 0) chef.fireHitCooldown = Math.max(0, chef.fireHitCooldown - safeDt);
+      if (chef.dashCooldown > 0) chef.dashCooldown = Math.max(0, chef.dashCooldown - safeDt);
+      if (chef.dashTimer > 0) chef.dashTimer = Math.max(0, chef.dashTimer - safeDt);
+      if (chef.dashIframes > 0) chef.dashIframes = Math.max(0, chef.dashIframes - safeDt);
+      if (chef.snackSpeedTimer > 0) chef.snackSpeedTimer = Math.max(0, chef.snackSpeedTimer - safeDt);
+      if (chef.comboTimer > 0) {
+        chef.comboTimer = Math.max(0, chef.comboTimer - safeDt);
+        if (chef.comboTimer === 0) chef.comboCount = 0;
+      }
 
       // Fire trail spawning
       if (chef.fireTimer > 0) {
@@ -583,7 +634,7 @@ export function createSimulation({
 
       chef.inPot = isInPot(chef.x, chef.y, state.obstacles);
 
-      const input = inputs[chef.id] || { mx: 0, my: 0, angle: chef.angle, swing: false };
+      const input = inputs[chef.id] || { mx: 0, my: 0, angle: chef.angle, swing: false, dash: false };
       if (Number.isFinite(input.angle)) {
         chef.angle = moveAngleToward(chef.angle, input.angle, CONFIG.CHEF_TURN_RATE * safeDt);
       }
@@ -596,10 +647,36 @@ export function createSimulation({
         my /= mag;
       }
 
-      const speed = getChefSpeed(chef, chef.inPot);
-      chef.vx = mx * speed;
-      chef.vy = my * speed;
-      chef.moving = mag > 0.05;
+      // Trigger Dash / Dodge roll (cannot dash while frozen)
+      if (input.dash && chef.dashCooldown <= 0 && chef.dashTimer <= 0 && chef.freezeTimer <= 0) {
+        chef.dashCooldown = CONFIG.DASH_COOLDOWN;
+        chef.dashTimer = CONFIG.DASH_DURATION;
+        chef.dashIframes = CONFIG.DASH_IFRAMES;
+        if (mag > 0.1) {
+          chef.dashDirX = mx / (Math.min(1, mag) || 1);
+          chef.dashDirY = my / (Math.min(1, mag) || 1);
+        } else {
+          chef.dashDirX = Math.cos(chef.angle);
+          chef.dashDirY = Math.sin(chef.angle);
+        }
+        events.push({
+          type: SIM_EVENT.DASH_STARTED,
+          chefId: chef.id,
+          x: chef.x,
+          y: chef.y,
+        });
+      }
+
+      if (chef.dashTimer > 0) {
+        chef.vx = chef.dashDirX * CONFIG.DASH_SPEED;
+        chef.vy = chef.dashDirY * CONFIG.DASH_SPEED;
+        chef.moving = true;
+      } else {
+        const speed = getChefSpeed(chef, chef.inPot);
+        chef.vx = mx * speed;
+        chef.vy = my * speed;
+        chef.moving = mag > 0.05;
+      }
       if (chef.moving) {
         chef.walkPhase += safeDt * CONFIG.WALK_BOB_FREQ * clamp(mag, 0.4, 1);
       }
@@ -627,9 +704,9 @@ export function createSimulation({
 
       clampToArena(chef, CONFIG.CHEF_RADIUS);
 
-      // Solid obstacles + stove contact bounce/damage
+      // Solid obstacles + stove contact bounce/damage (plus expanded flare aura when active!)
       const hazardsHit = resolveObstacleCollisions(chef, CONFIG.CHEF_RADIUS, state.obstacles);
-      if (hazardsHit.length > 0 && chef.stoveCooldown <= 0 && chef.spawnProtect <= 0) {
+      if (hazardsHit.length > 0 && chef.stoveCooldown <= 0 && chef.spawnProtect <= 0 && chef.dashIframes <= 0) {
         const h = hazardsHit[0];
         chef.stoveCooldown = CONFIG.OBSTACLES.STOVE_TICK_INTERVAL;
         chef.hp -= CONFIG.OBSTACLES.STOVE_DAMAGE;
@@ -644,13 +721,48 @@ export function createSimulation({
           y: chef.y,
         });
         if (chef.hp <= 0) {
-          handleDefeat(chef, null, events);
+          handleDefeat(chef, null, events, 'stove');
           continue;
         }
+      } else if (
+        state.stoveFlareState === 'active' &&
+        chef.stoveCooldown <= 0 &&
+        chef.spawnProtect <= 0 &&
+        chef.dashIframes <= 0
+      ) {
+        const pad = CONFIG.STOVE_FLARE_EXTRA_RADIUS + CONFIG.CHEF_RADIUS;
+        for (const ob of state.obstacles) {
+          if (!ob.hazard) continue;
+          const cx = clamp(chef.x, ob.x - ob.hw, ob.x + ob.hw);
+          const cy = clamp(chef.y, ob.y - ob.hh, ob.y + ob.hh);
+          const dx = chef.x - cx;
+          const dy = chef.y - cy;
+          if (dx * dx + dy * dy <= pad * pad) {
+            const d = Math.hypot(dx, dy) || 1;
+            chef.stoveCooldown = CONFIG.OBSTACLES.STOVE_TICK_INTERVAL;
+            chef.hp -= CONFIG.OBSTACLES.STOVE_DAMAGE;
+            chef.hitFlash = CONFIG.HIT_FLASH_TIME;
+            chef.kbVx += (dx / d) * CONFIG.OBSTACLES.STOVE_KNOCKBACK * 0.7;
+            chef.kbVy += (dy / d) * CONFIG.OBSTACLES.STOVE_KNOCKBACK * 0.7;
+            events.push({
+              type: SIM_EVENT.STOVE_HIT,
+              chefId: chef.id,
+              damage: CONFIG.OBSTACLES.STOVE_DAMAGE,
+              flare: true,
+              x: chef.x,
+              y: chef.y,
+            });
+            if (chef.hp <= 0) {
+              handleDefeat(chef, null, events, 'stove');
+            }
+            break;
+          }
+        }
+        if (!chef.alive) continue;
       }
 
       // Enemy fire patch damage ticks
-      if (chef.fireHitCooldown <= 0 && chef.spawnProtect <= 0) {
+      if (chef.fireHitCooldown <= 0 && chef.spawnProtect <= 0 && chef.dashIframes <= 0) {
         for (const fp of state.firePatches) {
           if (fp.ownerId === chef.id) continue;
           if (circlesOverlap(chef.x, chef.y, CONFIG.CHEF_RADIUS * 0.75, fp.x, fp.y, fp.radius)) {
@@ -667,7 +779,7 @@ export function createSimulation({
               y: chef.y,
             });
             if (chef.hp <= 0) {
-              handleDefeat(chef, owner, events);
+              handleDefeat(chef, owner, events, 'fire');
             }
             break;
           }
@@ -680,6 +792,7 @@ export function createSimulation({
           chef.swingActive = false;
           chef.swingTimer = 0;
           chef.hitIds.clear();
+          chef.clashIds.clear();
         }
       }
     }
@@ -713,7 +826,56 @@ export function createSimulation({
       }
     }
 
-    // 4. Pan combat hits (shield blocks 1 pan swing hit!)
+    // 4a. Pan Clash / Parry when two actively swinging pans collide head-on
+    const activeSwingers = [];
+    for (const c of state.chefs) {
+      if (!c.alive || !c.swingActive) continue;
+      const t = c.swingTimer / CONFIG.SWING_DURATION;
+      if (t >= CONFIG.SWING_ACTIVE_START && t <= CONFIG.SWING_ACTIVE_END) {
+        activeSwingers.push({ chef: c, pose: getPanWorldPose(c) });
+      }
+    }
+    for (let i = 0; i < activeSwingers.length; i++) {
+      const a = activeSwingers[i];
+      for (let j = i + 1; j < activeSwingers.length; j++) {
+        const b = activeSwingers[j];
+        if (a.chef.clashIds.has(b.chef.id) || b.chef.clashIds.has(a.chef.id)) continue;
+        if (
+          circlesOverlap(
+            a.pose.headX,
+            a.pose.headY,
+            a.pose.headRadius + 10,
+            b.pose.headX,
+            b.pose.headY,
+            b.pose.headRadius + 10
+          )
+        ) {
+          a.chef.clashIds.add(b.chef.id);
+          b.chef.clashIds.add(a.chef.id);
+          // Prevent mutual damage on this clashed swing
+          a.chef.hitIds.add(b.chef.id);
+          b.chef.hitIds.add(a.chef.id);
+          const dx = b.chef.x - a.chef.x;
+          const dy = b.chef.y - a.chef.y;
+          const d = Math.hypot(dx, dy) || 1;
+          const nx = dx / d;
+          const ny = dy / d;
+          a.chef.kbVx -= nx * CONFIG.CLASH_KNOCKBACK;
+          a.chef.kbVy -= ny * CONFIG.CLASH_KNOCKBACK;
+          b.chef.kbVx += nx * CONFIG.CLASH_KNOCKBACK;
+          b.chef.kbVy += ny * CONFIG.CLASH_KNOCKBACK;
+          events.push({
+            type: SIM_EVENT.PAN_CLASH,
+            aId: a.chef.id,
+            bId: b.chef.id,
+            x: (a.pose.headX + b.pose.headX) * 0.5,
+            y: (a.pose.headY + b.pose.headY) * 0.5,
+          });
+        }
+      }
+    }
+
+    // 4b. Pan combat hits (shield blocks 1 pan swing hit; dash iframes dodge swings!)
     for (const attacker of state.chefs) {
       if (!attacker.alive || !attacker.swingActive) continue;
       const t = attacker.swingTimer / CONFIG.SWING_DURATION;
@@ -723,7 +885,7 @@ export function createSimulation({
 
       for (const victim of state.chefs) {
         if (!victim.alive || victim.id === attacker.id) continue;
-        if (victim.spawnProtect > 0) continue;
+        if (victim.spawnProtect > 0 || victim.dashIframes > 0) continue;
         if (attacker.hitIds.has(victim.id)) continue;
 
         if (circlesOverlap(pose.headX, pose.headY, pose.headRadius, victim.x, victim.y, CONFIG.CHEF_RADIUS)) {
@@ -853,6 +1015,20 @@ export function createSimulation({
         pickedBy.ingredientsCount += 1;
         pickedBy.totalIngredientsPicked += 1;
         if (ing.isLucky) pickedBy.luckyPicked += 1;
+
+        // Ingredient Snack Combo (3 pickups within 2.5s -> +15% speed burst for 1.5s)
+        pickedBy.comboCount = pickedBy.comboTimer > 0 ? pickedBy.comboCount + 1 : 1;
+        pickedBy.comboTimer = CONFIG.SNACK_COMBO_WINDOW;
+        if (pickedBy.comboCount > 0 && pickedBy.comboCount % CONFIG.SNACK_COMBO_STEP === 0) {
+          pickedBy.snackSpeedTimer = CONFIG.SNACK_SPEED_DURATION;
+          events.push({
+            type: SIM_EVENT.SNACK_COMBO,
+            chefId: pickedBy.id,
+            count: pickedBy.comboCount,
+            x: pickedBy.x,
+            y: pickedBy.y,
+          });
+        }
         pickedBy.panScale = clamp(
           CONFIG.PAN_MIN_SCALE + pickedBy.ingredientsCount * CONFIG.INGREDIENT_PAN_GROWTH,
           CONFIG.PAN_MIN_SCALE,

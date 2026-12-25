@@ -1,7 +1,7 @@
 // Single source of truth for all tunable Kitchen War numbers.
 export const CONFIG = {
   GAME_TITLE: 'Kitchen War',
-  GAME_VERSION: '0.3.0',
+  GAME_VERSION: '0.4.0',
 
   // World
   ARENA_WIDTH: 3000,
@@ -139,7 +139,32 @@ export const CONFIG = {
   TOUCH_JOYSTICK_RADIUS: 68,
   TOUCH_KNOB_MAX_DIST: 44,
   TOUCH_SWING_RADIUS: 52,
+  TOUCH_DASH_RADIUS: 34,
   TOUCH_AUTOAIM_EXTRA_RANGE: 190,
+
+  // Dash / Dodge roll
+  DASH_COOLDOWN: 3.0,
+  DASH_DURATION: 0.19,
+  DASH_SPEED: 740,
+  DASH_IFRAMES: 0.14,
+
+  // Pan clash / parry
+  CLASH_KNOCKBACK: 300,
+
+  // Ingredient snack combo (3 pickups in 2.5s -> +15% speed for 1.5s)
+  SNACK_COMBO_WINDOW: 2.5,
+  SNACK_COMBO_STEP: 3,
+  SNACK_SPEED_MULT: 1.15,
+  SNACK_SPEED_DURATION: 1.5,
+
+  // Flaring stove telegraph cycle
+  STOVE_FLARE_CYCLE: 38.0,
+  STOVE_FLARE_WARN: 2.5,
+  STOVE_FLARE_DURATION: 4.5,
+  STOVE_FLARE_EXTRA_RADIUS: 42,
+
+  // Damage & low-HP vignette
+  LOW_HP_THRESHOLD: 30,
 
   // Camera & Viewport
   CAMERA_LERP: 0.14,
@@ -171,6 +196,7 @@ export const CONFIG = {
   BOT_RUSH_CHASE_MAX_DIST: 680,
   BOT_POWERUP_SEEK_DIST: 460,
   BOT_FLEE_DIST: 480,
+  BOT_DASH_CHANCE: 0.22,
   BOT_WANDER_INTERVAL_MIN: 1.8,
   BOT_WANDER_INTERVAL_MAX: 3.6,
   BOT_SWING_CHANCE: 0.78,

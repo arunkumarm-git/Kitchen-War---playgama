@@ -114,18 +114,19 @@ export function createBotController(seed = 4242, skillFactor = 1.0) {
     };
   }
 
-  function applyAvoidance(chef, dirX, dirY, obstacles, firePatches) {
+  function applyAvoidance(chef, dirX, dirY, obstacles, firePatches, stoveFlareState = 'idle') {
     let ax = dirX;
     let ay = dirY;
+    const stoveMargin = stoveFlareState === 'active' ? 145 : stoveFlareState === 'warn' ? 128 : 95;
 
     for (const ob of obstacles) {
       if (!ob.solid) continue;
-      const radius = Math.max(ob.hw || 0, ob.hh || 0) + (ob.hazard ? 95 : 68);
+      const radius = Math.max(ob.hw || 0, ob.hh || 0) + (ob.hazard ? stoveMargin : 68);
       const dx = chef.x - ob.x;
       const dy = chef.y - ob.y;
       const d = Math.hypot(dx, dy);
       if (d < radius && d > 0.001) {
-        const strength = (1 - d / radius) * (ob.hazard ? 2.4 : 1.4);
+        const strength = (1 - d / radius) * (ob.hazard ? (stoveFlareState !== 'idle' ? 3.1 : 2.4) : 1.4);
         ax += (dx / d) * strength;
         ay += (dy / d) * strength;
       }
@@ -158,6 +159,7 @@ export function createBotController(seed = 4242, skillFactor = 1.0) {
       brain.thinkTimer -= dt;
       brain.wanderTimer -= dt;
       brain.wantSwing = false;
+      brain.wantDash = false;
 
       if (brain.thinkTimer <= 0) {
         brain.thinkTimer = rng.range(reactMin, reactMax);
@@ -241,7 +243,8 @@ export function createBotController(seed = 4242, skillFactor = 1.0) {
             dx / dist,
             dy / dist,
             simState.obstacles || [],
-            simState.firePatches || []
+            simState.firePatches || [],
+            simState.stoveFlareState || 'idle'
           );
           brain.desiredMx = steered.x * targetSpeedFactor;
           brain.desiredMy = steered.y * targetSpeedFactor;
@@ -252,6 +255,17 @@ export function createBotController(seed = 4242, skillFactor = 1.0) {
           brain.desiredMx = 0;
           brain.desiredMy = 0;
         }
+
+        // Occasional smart dodge dash when fleeing or evading a nearby swinging threat
+        if (
+          chef.dashCooldown <= 0 &&
+          chef.freezeTimer <= 0 &&
+          ((brain.state === BOT_STATE.FLEE && nearestThreatDist < 240) ||
+            (nearestThreat?.swingActive && nearestThreatDist < 180)) &&
+          rng.next() < CONFIG.BOT_DASH_CHANCE * safeSkill
+        ) {
+          brain.wantDash = true;
+        }
       }
 
       out[chef.id] = {
@@ -259,6 +273,7 @@ export function createBotController(seed = 4242, skillFactor = 1.0) {
         my: brain.desiredMy,
         angle: brain.desiredAngle,
         swing: brain.wantSwing,
+        dash: brain.wantDash,
       };
     }
 
