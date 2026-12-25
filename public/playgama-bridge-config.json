@@ -15,5 +15,96 @@
   "device": {
     "useBuiltInOrientationPopup": false,
     "supportedOrientations": ["landscape", "portrait"]
-  }
+  },
+  "leaderboards": [
+    {
+      "id": "best_round_score",
+      "isMain": true
+    },
+    {
+      "id": "total_xp"
+    }
+  ],
+  "dailyRewards": {
+    "rewards": [
+      "100_coins",
+      "150_coins",
+      "streak_shield",
+      "250_coins",
+      "300_coins",
+      "400_coins",
+      "golden_bonus"
+    ],
+    "cycle": true,
+    "resetOnMiss": true
+  },
+  "tasks": [
+    {
+      "id": "daily",
+      "type": "daily",
+      "items": [
+        {
+          "id": "daily_ko_5",
+          "targets": [{ "id": "ko", "amount": 5 }],
+          "rewards": [{ "id": "coins", "amount": 120 }, { "id": "xp", "amount": 90 }]
+        },
+        {
+          "id": "daily_ing_35",
+          "targets": [{ "id": "ingredient", "amount": 35 }],
+          "rewards": [{ "id": "coins", "amount": 100 }, { "id": "xp", "amount": 75 }]
+        },
+        {
+          "id": "daily_pu_3",
+          "targets": [{ "id": "powerup", "amount": 3 }],
+          "rewards": [{ "id": "coins", "amount": 90 }, { "id": "xp", "amount": 70 }]
+        }
+      ]
+    },
+    {
+      "id": "weekly",
+      "type": "weekly",
+      "items": [
+        {
+          "id": "weekly_win_3",
+          "targets": [{ "id": "win", "amount": 3 }],
+          "rewards": [{ "id": "coins", "amount": 350 }, { "id": "xp", "amount": 250 }]
+        },
+        {
+          "id": "weekly_ko_20",
+          "targets": [{ "id": "ko", "amount": 20 }],
+          "rewards": [{ "id": "coins", "amount": 300 }, { "id": "xp", "amount": 220 }]
+        }
+      ]
+    },
+    {
+      "id": "permanent",
+      "type": "permanent",
+      "items": [
+        {
+          "id": "perm_matches_5",
+          "targets": [{ "id": "match", "amount": 5 }],
+          "rewards": [{ "id": "coins", "amount": 250 }, { "id": "xp", "amount": 180 }]
+        },
+        {
+          "id": "perm_ko_30",
+          "targets": [{ "id": "ko", "amount": 30 }],
+          "rewards": [{ "id": "coins", "amount": 400 }, { "id": "xp", "amount": 300 }]
+        },
+        {
+          "id": "perm_score_180",
+          "targets": [{ "id": "best_score", "amount": 180 }],
+          "rewards": [{ "id": "coins", "amount": 500 }, { "id": "xp", "amount": 350 }]
+        }
+      ]
+    }
+  ],
+  "achievements": [
+    { "id": "first_ko", "name": "First Splat", "description": "Score your first knockout" },
+    { "id": "first_win", "name": "Head of the Line", "description": "Win a 3-minute round" },
+    { "id": "giant_chef", "name": "Cast-Iron Giant", "description": "Grow your pan to 200%" },
+    { "id": "win_streak_3", "name": "Hot Kitchen", "description": "Win 3 rounds in a row" },
+    { "id": "rush_hero", "name": "Rush Hour", "description": "Score 60+ during Final Rush" },
+    { "id": "master_collect", "name": "Pantry Raid", "description": "Collect 250 total ingredients" },
+    { "id": "kitchen_legend", "name": "Kitchen Legend", "description": "Reach Chef Level 10" }
+  ]
 }

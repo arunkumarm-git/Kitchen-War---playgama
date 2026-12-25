@@ -42,6 +42,13 @@ function createChefEntity({ id, name, isBot, cuisine, x, y, angle }) {
     kills: 0,
     deaths: 0,
     ingredientsCount: 0,
+    // Match telemetry for quests & achievements
+    totalIngredientsPicked: 0,
+    powerupsPicked: 0,
+    rushScore: 0,
+    maxPanScale: CONFIG.PAN_MIN_SCALE,
+    luckyPicked: 0,
+    critsLanded: 0,
     panScale: CONFIG.PAN_MIN_SCALE,
     swingActive: false,
     swingTimer: 0,
@@ -148,7 +155,7 @@ export function createSimulation({
     return best;
   }
 
-  function spawnIngredient(x, y, type = null, pickupDelay = 0, vx = 0, vy = 0, isGolden = false) {
+  function spawnIngredient(x, y, type = null, pickupDelay = 0, vx = 0, vy = 0, isGolden = false, isLucky = false) {
     if (state.ingredients.length >= CONFIG.MAX_INGREDIENTS) return null;
     const ing = {
       id: state.nextIngredientId++,
@@ -158,6 +165,7 @@ export function createSimulation({
       vx,
       vy,
       isGolden,
+      isLucky,
       pickupDelay,
       bobOffset: rng.range(0, Math.PI * 2),
     };
@@ -169,8 +177,10 @@ export function createSimulation({
 
   function spawnRandomIngredient() {
     const pt = findOpenPoint(CONFIG.INGREDIENT_RADIUS, CONFIG.INGREDIENT_SPAWN_MARGIN, 22);
-    const isGolden = state.rushActive && rng.next() < CONFIG.GOLDEN_INGREDIENT_CHANCE;
-    return spawnIngredient(pt.x, pt.y, null, 0, 0, 0, isGolden);
+    const roll = rng.next();
+    const isLucky = roll < CONFIG.LUCKY_INGREDIENT_CHANCE;
+    const isGolden = !isLucky && state.rushActive && rng.next() < CONFIG.GOLDEN_INGREDIENT_CHANCE;
+    return spawnIngredient(pt.x, pt.y, null, 0, 0, 0, isGolden, isLucky);
   }
 
   function spawnRandomPowerup(forcedType = null) {
@@ -258,6 +268,12 @@ export function createSimulation({
         chef.kills = 0;
         chef.deaths = 0;
         chef.ingredientsCount = 0;
+        chef.totalIngredientsPicked = 0;
+        chef.powerupsPicked = 0;
+        chef.rushScore = 0;
+        chef.maxPanScale = CONFIG.PAN_MIN_SCALE;
+        chef.luckyPicked = 0;
+        chef.critsLanded = 0;
         chef.panScale = CONFIG.PAN_MIN_SCALE;
         chef.swingActive = false;
         chef.swingTimer = 0;
@@ -344,6 +360,7 @@ export function createSimulation({
 
     if (attacker && attacker.id !== victim.id) {
       attacker.score += CONFIG.KILL_SCORE;
+      if (state.rushActive) attacker.rushScore += CONFIG.KILL_SCORE;
       attacker.kills += 1;
       attacker.streakCount = attacker.streakTimer > 0 ? attacker.streakCount + 1 : 1;
       attacker.streakTimer = CONFIG.STREAK_WINDOW;
@@ -436,6 +453,7 @@ export function createSimulation({
       x: chef.x,
       y: chef.y,
     });
+    chef.powerupsPicked += 1;
   }
 
   function step(dt, inputs = {}) {
@@ -713,16 +731,22 @@ export function createSimulation({
             continue;
           }
 
-          victim.hp -= CONFIG.SWING_DAMAGE;
+          const isCrit = rng.next() < CONFIG.CRIT_CHANCE;
+          const damage = isCrit ? Math.round(CONFIG.SWING_DAMAGE * CONFIG.CRIT_MULTIPLIER) : CONFIG.SWING_DAMAGE;
+          const kbMult = isCrit ? 1.32 : 1.0;
+
+          victim.hp -= damage;
           victim.hitFlash = CONFIG.HIT_FLASH_TIME;
-          victim.kbVx += (dx / d) * CONFIG.KNOCKBACK_SPEED;
-          victim.kbVy += (dy / d) * CONFIG.KNOCKBACK_SPEED;
+          victim.kbVx += (dx / d) * CONFIG.KNOCKBACK_SPEED * kbMult;
+          victim.kbVy += (dy / d) * CONFIG.KNOCKBACK_SPEED * kbMult;
+          if (isCrit) attacker.critsLanded += 1;
 
           events.push({
             type: SIM_EVENT.HIT,
             attackerId: attacker.id,
             victimId: victim.id,
-            damage: CONFIG.SWING_DAMAGE,
+            damage,
+            crit: isCrit,
             x: hitX,
             y: hitY,
           });
@@ -787,20 +811,29 @@ export function createSimulation({
       }
 
       if (pickedBy) {
-        const pts = ing.isGolden ? CONFIG.GOLDEN_INGREDIENT_SCORE : CONFIG.INGREDIENT_PICKUP_BONUS;
+        const pts = ing.isLucky
+          ? CONFIG.LUCKY_INGREDIENT_SCORE
+          : ing.isGolden
+          ? CONFIG.GOLDEN_INGREDIENT_SCORE
+          : CONFIG.INGREDIENT_PICKUP_BONUS;
         pickedBy.score += pts;
+        if (state.rushActive) pickedBy.rushScore += pts;
         pickedBy.ingredientsCount += 1;
+        pickedBy.totalIngredientsPicked += 1;
+        if (ing.isLucky) pickedBy.luckyPicked += 1;
         pickedBy.panScale = clamp(
           CONFIG.PAN_MIN_SCALE + pickedBy.ingredientsCount * CONFIG.INGREDIENT_PAN_GROWTH,
           CONFIG.PAN_MIN_SCALE,
           CONFIG.PAN_MAX_SCALE
         );
+        pickedBy.maxPanScale = Math.max(pickedBy.maxPanScale, pickedBy.panScale);
         state.ingredients.splice(i, 1);
         events.push({
           type: SIM_EVENT.INGREDIENT_COLLECTED,
           chefId: pickedBy.id,
           ingredientType: ing.type,
           isGolden: ing.isGolden,
+          isLucky: ing.isLucky,
           points: pts,
           x: ing.x,
           y: ing.y,

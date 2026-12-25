@@ -10,6 +10,7 @@ export function createOfflineSession({
   localId = 'player_local',
   localName = 'You',
   preferredCuisine = null,
+  botSkillFactor = 1.0,
   seed = Date.now(),
   skipCountdown = false,
   allBots = false,
@@ -40,7 +41,7 @@ export function createOfflineSession({
   }
 
   const sim = createSimulation({ seed, players, skipCountdown });
-  const bots = createBotController((seed ^ 0x9e3779b9) >>> 0);
+  const bots = createBotController((seed ^ 0x9e3779b9) >>> 0, botSkillFactor);
 
   let accumulator = 0;
 

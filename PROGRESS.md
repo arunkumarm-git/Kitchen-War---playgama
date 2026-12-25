@@ -19,8 +19,10 @@
 - [x] Fixed MenuScene unclickable buttons (`Container.setScrollFactor(0)` inside zoomed camera offset child hit-test by `scrollX`/`scrollY` in Phaser 4 `InputManager.js`) by splitting UI into `MenuUIScene` (`zoom = 1, scroll = 0,0`). Added SVG favicon in `index.html` to eliminate `favicon.ico` 404. Improved live menu camera to track the action.
 - [ ] Live browser re-test pending user refresh at `http://127.0.0.1:5173/`.
 
-## Milestone 3 — Multiplayer via Playgama Bridge
-- [ ] Waiting for OK after Milestone 2 test + `saas.publicToken`.
+## Milestone 3 — Progression, Retention, Leaderboards & Multiplayer
+- [x] Phase A1: Pure `cosmetics.js`, `progression.js` (XP/levels/titles, Flow-State bot scaling, Weekly Kitchen Special, 7-day streak + Streak Shield, Welcome Gift, quests, achievements, free Bonus Chest), `playgama-bridge-config.json` declarations, Spicy Crit hits, Lucky Mystery ingredients, match telemetry metrics. Passed all invariants.
+- [ ] Phase A2–A3: Bridge adapter (`leaderboards`, `dailyRewards`, `tasks`, `achievements`), `profileService.js`, `GameScene` cosmetic/crit/lucky visuals, `MenuUIScene` hub modals, `UIScene` post-match rewards cascade.
+- [ ] Phase B (Live Multiplayer) & Phase C (SaaS Leaderboards) pending `saas.publicToken`.
 
 ## Milestone 4 — Playgama Integration & Telemetry
 - [ ] Pending Milestone 3.

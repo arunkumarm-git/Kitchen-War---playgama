@@ -8,16 +8,21 @@ import { createRng } from '../game/rng.js';
  * States: collect, chase, flee (<35 HP), powerup, patrol.
  * Includes obstacle/stove/fire steering avoidance + 200-500ms reaction delay & aim error.
  */
-export function createBotController(seed = 4242) {
+export function createBotController(seed = 4242, skillFactor = 1.0) {
   const rng = createRng(seed >>> 0);
   const brains = new Map();
+  const safeSkill = Math.max(0.75, Math.min(1.25, skillFactor || 1.0));
+  const reactMin = CONFIG.BOT_REACTION_MIN / safeSkill;
+  const reactMax = CONFIG.BOT_REACTION_MAX / safeSkill;
+  const aimErrMax = CONFIG.BOT_AIM_ERROR_RAD / safeSkill;
+  const swingChance = Math.min(0.95, CONFIG.BOT_SWING_CHANCE * safeSkill);
 
   function getBrain(chefId) {
     let brain = brains.get(chefId);
     if (!brain) {
       brain = {
         state: BOT_STATE.COLLECT,
-        thinkTimer: rng.range(CONFIG.BOT_REACTION_MIN, CONFIG.BOT_REACTION_MAX),
+        thinkTimer: rng.range(reactMin, reactMax),
         wanderTimer: 0,
         wanderX: CONFIG.ARENA_WIDTH * 0.5,
         wanderY: CONFIG.ARENA_HEIGHT * 0.5,
@@ -155,8 +160,8 @@ export function createBotController(seed = 4242) {
       brain.wantSwing = false;
 
       if (brain.thinkTimer <= 0) {
-        brain.thinkTimer = rng.range(CONFIG.BOT_REACTION_MIN, CONFIG.BOT_REACTION_MAX);
-        brain.aimError = rng.range(-CONFIG.BOT_AIM_ERROR_RAD, CONFIG.BOT_AIM_ERROR_RAD);
+        brain.thinkTimer = rng.range(reactMin, reactMax);
+        brain.aimError = rng.range(-aimErrMax, aimErrMax);
 
         const { nearestThreat, nearestThreatDist, bestPrey, bestPreyDist } =
           findThreatAndPrey(chef, simState.chefs, simState.rushActive);
@@ -191,7 +196,7 @@ export function createBotController(seed = 4242) {
           targetY = bestPrey.y;
           const reach = getPanReach(chef) + CONFIG.CHEF_RADIUS;
           if (bestPreyDist <= reach + CONFIG.BOT_SWING_RANGE_MARGIN) {
-            if (rng.next() < CONFIG.BOT_SWING_CHANCE) {
+            if (rng.next() < swingChance) {
               brain.wantSwing = true;
             }
           }
@@ -220,7 +225,7 @@ export function createBotController(seed = 4242) {
           nearestThreat.spawnProtect <= 0 &&
           nearestThreatDist <= getPanReach(chef) + CONFIG.CHEF_RADIUS * 0.9 &&
           brain.state !== BOT_STATE.FLEE &&
-          rng.next() < CONFIG.BOT_SWING_CHANCE * 0.85
+          rng.next() < swingChance * 0.85
         ) {
           brain.wantSwing = true;
           aimTargetX = nearestThreat.x;

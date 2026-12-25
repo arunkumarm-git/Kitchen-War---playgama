@@ -1,7 +1,7 @@
 // Single source of truth for all tunable Kitchen War numbers.
 export const CONFIG = {
   GAME_TITLE: 'Kitchen War',
-  GAME_VERSION: '0.2.0',
+  GAME_VERSION: '0.3.0',
 
   // World
   ARENA_WIDTH: 3000,
@@ -21,6 +21,8 @@ export const CONFIG = {
   FINAL_RUSH_TIME: 60, // last 60s escalation (Playgama 3.1.2)
   GOLDEN_INGREDIENT_CHANCE: 0.25, // during Final Rush
   GOLDEN_INGREDIENT_SCORE: 2,
+  LUCKY_INGREDIENT_CHANCE: 0.045, // rare variable-ratio surprise drop (+3 score, +15 XP)
+  LUCKY_INGREDIENT_SCORE: 3,
   STREAK_WINDOW: 8.0, // seconds between kills to chain streak callouts
 
   // Chef stats
@@ -55,6 +57,8 @@ export const CONFIG = {
 
   // Combat / swing
   SWING_DAMAGE: 34,
+  CRIT_CHANCE: 0.12, // variable-ratio Spicy Crit hit
+  CRIT_MULTIPLIER: 1.35, // ~46 dmg + extra knockback + gold burst
   SWING_COOLDOWN: 0.7, // seconds from swing start
   SWING_DURATION: 0.24, // seconds of active swing sweep
   SWING_WINDUP_ANGLE: 1.25, // rad (chef right side)
@@ -199,6 +203,7 @@ export const CONFIG = {
     TOTAL_WINS: 'total_wins',
     MATCHES_PLAYED: 'matches_played',
     PREFERRED_CUISINE: 'preferred_cuisine',
+    PROFILE: 'kw_profile_v1',
   },
 
   // Audio settings (matching AUDIO.md)
