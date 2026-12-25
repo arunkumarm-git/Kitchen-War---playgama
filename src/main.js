@@ -1,6 +1,6 @@
 import Phaser from 'phaser';
 import { CONFIG } from './config.js';
-import { getServerTimeUtc, initBridge, storageGet, subscribePlatformEvents } from './net/bridge.js';
+import { getServerTimeUtc, initBridge, storageGet, subscribeDeviceEvents, subscribePlatformEvents } from './net/bridge.js';
 import { createProfileService } from './net/profileService.js';
 import { createAudioManager } from './game/audio.js';
 import { BootScene } from './scenes/BootScene.js';
@@ -108,6 +108,20 @@ async function bootstrap() {
   };
   document.addEventListener('visibilitychange', syncVisibility);
   syncVisibility();
+
+  const refreshScale = () => {
+    setTimeout(() => {
+      if (game?.scale) game.scale.refresh();
+    }, 60);
+  };
+  window.addEventListener('orientationchange', refreshScale);
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', refreshScale);
+  }
+  subscribeDeviceEvents({
+    onOrientationChange: refreshScale,
+    onScreenSizeChange: refreshScale,
+  });
 
   document.addEventListener('contextmenu', (e) => e.preventDefault());
 }

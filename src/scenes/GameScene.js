@@ -4,6 +4,7 @@ import { MATCH_PHASE, OBSTACLE_TYPES, SIM_EVENT } from '../game/constants.js';
 import { distSq, getPanReach, getPanWorldPose } from '../game/collision.js';
 import { getCosmeticById } from '../game/cosmetics.js';
 import { createOfflineSession } from '../net/session.js';
+import { isTouchDevice } from '../net/bridge.js';
 
 const POWERUP_COLORS = {
   speed: 0x29b6f6,
@@ -39,6 +40,7 @@ export class GameScene extends Phaser.Scene {
     this.pointerActive = false;
     this.pointerDown = false;
     this.pendingSwingClick = false;
+    this.touchEnabled = false;
     this.touchInput = { active: false, mx: 0, my: 0, swing: false, swingPending: false };
 
     this.crownSprite = null;
@@ -55,6 +57,8 @@ export class GameScene extends Phaser.Scene {
 
   create() {
     this.profileService = this.registry.get('profileService') || null;
+    this.touchEnabled = isTouchDevice();
+    this.touchInput = { active: this.touchEnabled, mx: 0, my: 0, swing: false, swingPending: false };
     const profile = this.profileService?.profile || null;
     this.localCosmetics = {
       pan: getCosmeticById('pan', profile?.equipped?.pan || 'iron'),
@@ -160,6 +164,13 @@ export class GameScene extends Phaser.Scene {
     this.touchInput.swing = !!down;
   }
 
+  resetTouchInput() {
+    this.touchInput.mx = 0;
+    this.touchInput.my = 0;
+    this.touchInput.swing = false;
+    this.touchInput.swingPending = false;
+  }
+
   buildArenaWorld() {
     const w = CONFIG.ARENA_WIDTH;
     const h = CONFIG.ARENA_HEIGHT;
@@ -252,7 +263,7 @@ export class GameScene extends Phaser.Scene {
     });
 
     this.input.on('pointermove', (pointer) => {
-      if (this.touchInput.active) return;
+      if (this.touchEnabled || this.touchInput.active) return;
       this.pointerActive = true;
       this.cameras.main.getWorldPoint(pointer.x, pointer.y, this.mouseWorld);
     });
@@ -262,7 +273,7 @@ export class GameScene extends Phaser.Scene {
         this.audioUnlockedOnce = true;
         this.audio.unlock();
       }
-      if (this.touchInput.active) return;
+      if (this.touchEnabled || this.touchInput.active) return;
       if (pointer.leftButtonDown()) {
         this.pointerActive = true;
         this.pointerDown = true;

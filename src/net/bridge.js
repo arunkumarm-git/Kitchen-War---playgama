@@ -120,17 +120,44 @@ export function getDeviceType() {
 }
 
 export function isTouchDevice() {
+  // Dev-only preview hook (?touch=1) for inspecting mobile controls in desktop DevTools.
+  // Production builds strictly follow bridge.device.type per Playgama requirement 1.5.4.
+  if (import.meta.env?.DEV && typeof window !== 'undefined') {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('touch') === '1') return true;
+  }
   const t = getDeviceType();
   return t === 'mobile' || t === 'tablet';
 }
 
+function readCssSafeArea() {
+  if (typeof document === 'undefined' || typeof window === 'undefined') {
+    return { top: 0, bottom: 0, left: 0, right: 0 };
+  }
+  const probe = document.getElementById('safe-area-probe');
+  if (!probe) return { top: 0, bottom: 0, left: 0, right: 0 };
+  const r = probe.getBoundingClientRect();
+  return {
+    top: Math.max(0, Math.round(r.top)),
+    left: Math.max(0, Math.round(r.left)),
+    right: Math.max(0, Math.round(window.innerWidth - r.right)),
+    bottom: Math.max(0, Math.round(window.innerHeight - r.bottom)),
+  };
+}
+
 export function getSafeArea() {
+  const css = readCssSafeArea();
   const bridge = getRawBridge();
   if (initialized && bridge?.device?.safeArea) {
     const { top = 0, bottom = 0, left = 0, right = 0 } = bridge.device.safeArea;
-    return { top, bottom, left, right };
+    return {
+      top: Math.max(top, css.top),
+      bottom: Math.max(bottom, css.bottom),
+      left: Math.max(left, css.left),
+      right: Math.max(right, css.right),
+    };
   }
-  return { top: 0, bottom: 0, left: 0, right: 0 };
+  return css;
 }
 
 export function subscribeDeviceEvents({ onOrientationChange, onScreenSizeChange } = {}) {

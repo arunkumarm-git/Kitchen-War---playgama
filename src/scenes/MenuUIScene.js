@@ -16,6 +16,7 @@ import {
   storageSet,
 } from '../net/bridge.js';
 import { loadSvgDataUrlTexture } from './BootScene.js';
+import { computeMenuLayout } from './layout.js';
 
 const FONT = 'Trebuchet MS, Segoe UI, system-ui, sans-serif';
 
@@ -75,7 +76,13 @@ export class MenuUIScene extends Phaser.Scene {
 
   buildOverlay() {
     this.dimRect = this.add.rectangle(0, 0, 100, 100, 0x26141e, 0.36);
+
+    // Unified center menu card container so mobile portrait & short landscape scale cleanly
+    this.menuCard = this.add.container(0, 0);
     this.cardBg = this.add.graphics();
+    this.cardBg.fillStyle(0x2a1822, 0.56).lineStyle(4, 0xffe066, 0.3);
+    this.cardBg.fillRoundedRect(-236, -171, 472, 342, 28).strokeRoundedRect(-236, -171, 472, 342, 28);
+    this.menuCard.add(this.cardBg);
 
     // Top-left Profile / Level / XP / Coins chip
     this.profileChip = this.add.container(0, 0);
@@ -124,15 +131,15 @@ export class MenuUIScene extends Phaser.Scene {
     });
     this.profileChip.add([this.profileChipBg, this.lvBadge, this.lvText, this.titleRoleText, this.xpBarBg, this.xpBarFill, this.coinsText, this.specialText, pHit]);
 
-    // Center title card
+    // Center title card (inside unified scalable menuCard container)
     this.titleText = this.add
-      .text(0, 0, CONFIG.GAME_TITLE.toUpperCase(), {
+      .text(0, -118, CONFIG.GAME_TITLE.toUpperCase(), {
         fontFamily: FONT,
-        fontSize: '60px',
+        fontSize: '56px',
         fontStyle: 'bold',
         color: '#ff8a34',
         stroke: '#3a2430',
-        strokeThickness: 12,
+        strokeThickness: 11,
       })
       .setOrigin(0.5);
 
@@ -146,9 +153,9 @@ export class MenuUIScene extends Phaser.Scene {
     });
 
     this.statsText = this.add
-      .text(0, 0, '', {
+      .text(0, -70, '', {
         fontFamily: FONT,
-        fontSize: '18px',
+        fontSize: '17px',
         fontStyle: 'bold',
         color: '#ffe066',
         stroke: '#3a2430',
@@ -157,7 +164,7 @@ export class MenuUIScene extends Phaser.Scene {
       .setOrigin(0.5);
 
     this.cuisineLabel = this.add
-      .text(0, 0, 'CHEF STYLE', {
+      .text(0, -34, 'CHEF STYLE', {
         fontFamily: FONT,
         fontSize: '12px',
         fontStyle: 'bold',
@@ -167,12 +174,12 @@ export class MenuUIScene extends Phaser.Scene {
       })
       .setOrigin(0.5);
 
-    this.cuisineRow = this.add.container(0, 0);
+    this.cuisineRow = this.add.container(0, 6);
     const options = ['auto', ...Object.keys(CUISINES)];
     options.forEach((opt, i) => {
       const btn = this.add.container((i - (options.length - 1) / 2) * 56, 0);
       const bg = this.add.graphics();
-      const hit = this.add.circle(0, 0, 24, 0x000000, 0).setInteractive({ useHandCursor: true });
+      const hit = this.add.circle(0, 0, 26, 0x000000, 0).setInteractive({ useHandCursor: true });
 
       let visual;
       if (opt === 'auto') {
@@ -210,8 +217,8 @@ export class MenuUIScene extends Phaser.Scene {
     this.refreshCuisineSelection();
 
     // Main PLAY button
-    this.playBtn = this.add.container(0, 0);
-    const pImg = this.add.image(0, 0, 'ui_button').setScale(0.64).setInteractive({ useHandCursor: true });
+    this.playBtn = this.add.container(0, 78);
+    const pImg = this.add.image(0, 0, 'ui_button').setScale(0.62).setInteractive({ useHandCursor: true });
     const pTxt = this.add
       .text(0, -4, 'PLAY', {
         fontFamily: FONT,
@@ -222,8 +229,8 @@ export class MenuUIScene extends Phaser.Scene {
         strokeThickness: 7,
       })
       .setOrigin(0.5);
-    pImg.on('pointerover', () => pImg.setScale(0.68));
-    pImg.on('pointerout', () => pImg.setScale(0.64));
+    pImg.on('pointerover', () => pImg.setScale(0.66));
+    pImg.on('pointerout', () => pImg.setScale(0.62));
     pImg.on('pointerdown', (p, lx, ly, ev) => {
       ev.stopPropagation();
       this.clickSfx();
@@ -232,7 +239,7 @@ export class MenuUIScene extends Phaser.Scene {
     this.playBtn.add([pImg, pTxt]);
 
     // Zeigarnik closest-quest progress teaser strip inside card
-    this.questTeaser = this.add.container(0, 0);
+    this.questTeaser = this.add.container(0, 140);
     this.qtBg = this.add.graphics();
     this.qtFill = this.add.graphics();
     this.qtText = this.add
@@ -245,13 +252,22 @@ export class MenuUIScene extends Phaser.Scene {
         strokeThickness: 3,
       })
       .setOrigin(0.5);
-    const qtHit = this.add.rectangle(0, 0, 320, 28, 0x000000, 0).setInteractive({ useHandCursor: true });
+    const qtHit = this.add.rectangle(0, 0, 324, 30, 0x000000, 0).setInteractive({ useHandCursor: true });
     qtHit.on('pointerdown', (p, lx, ly, ev) => {
       ev.stopPropagation();
       this.clickSfx();
       this.openHub('quests');
     });
     this.questTeaser.add([this.qtBg, this.qtFill, this.qtText, qtHit]);
+
+    this.menuCard.add([
+      this.titleText,
+      this.statsText,
+      this.cuisineLabel,
+      this.cuisineRow,
+      this.playBtn,
+      this.questTeaser,
+    ]);
 
     // Bottom navigation hub pills (GIFTS, QUESTS, STYLE, RANKS)
     this.navRow = this.add.container(0, 0);
@@ -365,7 +381,7 @@ export class MenuUIScene extends Phaser.Scene {
         color: '#fff8ec',
       })
       .setOrigin(0.5);
-    const closeHit = this.add.circle(214, -178, 22, 0x000000, 0).setInteractive({ useHandCursor: true });
+    const closeHit = this.add.circle(214, -178, 28, 0x000000, 0).setInteractive({ useHandCursor: true });
     closeHit.on('pointerdown', (p, lx, ly, ev) => {
       ev.stopPropagation();
       this.clickSfx();
@@ -1021,47 +1037,19 @@ export class MenuUIScene extends Phaser.Scene {
   layoutOverlay() {
     const { width, height } = this.scale;
     const safe = getSafeArea();
-    const maxPlayW = Math.min(width, height * CONFIG.MAX_DESKTOP_ASPECT);
-    const leftEdge = (width - maxPlayW) * 0.5 + safe.left;
-    const rightEdge = (width + maxPlayW) * 0.5 - safe.right;
-    const cx = width * 0.5;
-    const cy = height * 0.5;
-    const compact = width < 520 || height < 560;
+    const L = computeMenuLayout(width, height, safe);
 
-    this.dimRect.setPosition(cx, cy).setSize(width, height);
+    this.dimRect.setPosition(width * 0.5, height * 0.5).setSize(width, height);
+    this.profileChip.setPosition(L.profileChip.x, L.profileChip.y).setScale(L.profileChip.scale);
+    this.musicPill.container.setPosition(L.musicPill.x, L.musicPill.y).setScale(L.musicPill.scale);
+    this.sfxPill.container.setPosition(L.sfxPill.x, L.sfxPill.y).setScale(L.sfxPill.scale);
 
-    this.profileChip.setPosition(leftEdge + 126, safe.top + 38).setScale(compact ? 0.86 : 1);
-    this.sfxPill.container.setPosition(rightEdge - 42, safe.top + 30);
-    this.musicPill.container.setPosition(rightEdge - 108, safe.top + 30);
+    this.menuCard.setPosition(L.card.x, L.card.y).setScale(L.card.scale);
+    this.navRow.setPosition(L.navRow.x, L.navRow.y).setScale(L.navRow.scale);
+    this.hintText.setFontSize(`${L.hint.fontSize}px`).setPosition(L.hint.x, L.hint.y);
 
-    const cardW = Math.min(486, width - 28);
-    const cardH = compact ? 378 : 408;
-    this.cardBg.clear();
-    this.cardBg.fillStyle(0x2a1822, 0.54);
-    this.cardBg.lineStyle(4, 0xffe066, 0.3);
-    this.cardBg.fillRoundedRect(cx - cardW * 0.5, cy - cardH * 0.5, cardW, cardH, 30);
-    this.cardBg.strokeRoundedRect(cx - cardW * 0.5, cy - cardH * 0.5, cardW, cardH, 30);
-
-    const titleSize = Math.round(Phaser.Math.Clamp(width * 0.08, 36, 62));
-    this.titleText.setFontSize(`${titleSize}px`).setPosition(cx, cy - (compact ? 128 : 138));
-    this.statsText.setFontSize(compact ? '15px' : '18px').setPosition(cx, cy - (compact ? 84 : 88));
-    this.cuisineLabel.setPosition(cx, cy - 48);
-
-    const rowScale = Math.min(1, (cardW - 30) / 400);
-    this.cuisineRow.setPosition(cx, cy - 6).setScale(rowScale);
-    this.playBtn.setPosition(cx, cy + (compact ? 74 : 78)).setScale(compact ? 0.9 : 1);
-    this.questTeaser.setPosition(cx, cy + (compact ? 140 : 148)).setScale(Math.min(1, (cardW - 36) / 324));
-
-    const navScale = Math.min(1, (width - 28) / 396);
-    this.navRow.setPosition(cx, Math.min(height - safe.bottom - 56, cy + cardH * 0.5 + 32)).setScale(navScale);
-
-    this.hintText
-      .setFontSize(compact ? '11px' : '14px')
-      .setPosition(cx, height - safe.bottom - 16);
-
-    const modalScale = Math.min(1, (width - 24) / 500, (height - 24) / 420);
-    this.hubDim.setPosition(cx, cy).setSize(width, height);
-    this.hubModal.setPosition(cx, cy).setScale(modalScale);
+    this.hubDim.setPosition(width * 0.5, height * 0.5).setSize(width, height);
+    this.hubModal.setPosition(width * 0.5, height * 0.5).setScale(L.hubModalScale);
   }
 
   async startGame() {

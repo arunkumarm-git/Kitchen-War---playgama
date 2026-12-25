@@ -2,6 +2,7 @@ import Phaser from 'phaser';
 import { CONFIG } from '../config.js';
 import { MATCH_PHASE } from '../game/constants.js';
 import { getSafeArea, isTouchDevice } from '../net/bridge.js';
+import { computeHudLayout } from './layout.js';
 
 const FONT = 'Trebuchet MS, Segoe UI, system-ui, sans-serif';
 
@@ -435,11 +436,21 @@ export class UIScene extends Phaser.Scene {
 
     this.swingBtnContainer = this.add.container(0, 0);
     const sb = this.add.graphics();
-    sb.fillStyle(0xff8a34, 0.88).fillCircle(0, 0, CONFIG.TOUCH_SWING_RADIUS);
+    sb.fillStyle(0xff8a34, 0.9).fillCircle(0, 0, CONFIG.TOUCH_SWING_RADIUS);
     sb.lineStyle(5, 0x3a2430, 1).strokeCircle(0, 0, CONFIG.TOUCH_SWING_RADIUS);
-    const sp = this.add.image(0, 0, 'pan').setScale(0.2).setRotation(-0.5);
+    const sp = this.add.image(0, -6, 'pan').setScale(0.19).setRotation(-0.5);
+    const sTxt = this.add
+      .text(0, 26, 'SWING', {
+        fontFamily: FONT,
+        fontSize: '12px',
+        fontStyle: 'bold',
+        color: '#fff8ec',
+        stroke: '#3a2430',
+        strokeThickness: 4,
+      })
+      .setOrigin(0.5);
     this.swingCdArc = this.add.graphics();
-    this.swingBtnContainer.add([sb, sp, this.swingCdArc]);
+    this.swingBtnContainer.add([sb, sp, sTxt, this.swingCdArc]);
 
     this.input.on('pointerdown', (pointer) => {
       if (this.audio) this.audio.unlock();
@@ -447,15 +458,16 @@ export class UIScene extends Phaser.Scene {
       const { width, height } = this.scale;
       const sx = this.swingBtnContainer.x;
       const sy = this.swingBtnContainer.y;
+      const swingHitR = (this.swingRadius || CONFIG.TOUCH_SWING_RADIUS) + 28;
 
-      if (Math.hypot(pointer.x - sx, pointer.y - sy) <= CONFIG.TOUCH_SWING_RADIUS + 26) {
+      if (Math.hypot(pointer.x - sx, pointer.y - sy) <= swingHitR) {
         this.swingPointerId = pointer.id;
-        this.swingBtnContainer.setScale(0.92);
+        this.swingBtnContainer.setScale((this.joyScale || 1) * 0.9);
         this.gameScene.setTouchSwing(true);
-      } else if (pointer.x < width * 0.62 && pointer.y > height * 0.25 && this.joyPointerId === null) {
+      } else if (pointer.x < width * 0.62 && pointer.y > height * 0.22 && this.joyPointerId === null) {
         this.joyPointerId = pointer.id;
         this.joyOrigin = { x: pointer.x, y: pointer.y };
-        this.joyBase.setPosition(pointer.x, pointer.y);
+        this.joyBase.setPosition(pointer.x, pointer.y).setAlpha(0.9);
         this.joyKnob.setPosition(pointer.x, pointer.y);
       }
     });
@@ -465,7 +477,7 @@ export class UIScene extends Phaser.Scene {
       const dx = pointer.x - this.joyOrigin.x;
       const dy = pointer.y - this.joyOrigin.y;
       const dist = Math.hypot(dx, dy);
-      const maxD = CONFIG.TOUCH_KNOB_MAX_DIST;
+      const maxD = CONFIG.TOUCH_KNOB_MAX_DIST * (this.joyScale || 1);
       const clamped = Math.min(dist, maxD);
       const nx = dist > 0.01 ? dx / dist : 0;
       const ny = dist > 0.01 ? dy / dist : 0;
@@ -476,90 +488,102 @@ export class UIScene extends Phaser.Scene {
     const onUp = (pointer) => {
       if (pointer.id === this.joyPointerId) {
         this.joyPointerId = null;
-        this.joyBase.setPosition(this.defaultJoyX, this.defaultJoyY);
+        this.joyBase.setPosition(this.defaultJoyX, this.defaultJoyY).setAlpha(0.7);
         this.joyKnob.setPosition(this.defaultJoyX, this.defaultJoyY);
         this.gameScene.setTouchMove(0, 0);
       }
       if (pointer.id === this.swingPointerId) {
         this.swingPointerId = null;
-        this.swingBtnContainer.setScale(1);
+        this.swingBtnContainer.setScale(this.joyScale || 1);
         this.gameScene.setTouchSwing(false);
       }
     };
     this.input.on('pointerup', onUp);
     this.input.on('pointercancel', onUp);
+
+    // Prevent stuck touch inputs on blur / tab switch / rotation
+    this._resetTouchBound = () => this.resetTouchState();
+    window.addEventListener('blur', this._resetTouchBound);
+    document.addEventListener('visibilitychange', this._resetTouchBound);
+    this.events.once('shutdown', () => {
+      window.removeEventListener('blur', this._resetTouchBound);
+      document.removeEventListener('visibilitychange', this._resetTouchBound);
+    });
+  }
+
+  resetTouchState() {
+    this.joyPointerId = null;
+    this.swingPointerId = null;
+    if (this.joyBase && Number.isFinite(this.defaultJoyX)) {
+      this.joyBase.setPosition(this.defaultJoyX, this.defaultJoyY).setAlpha(0.7);
+      this.joyKnob.setPosition(this.defaultJoyX, this.defaultJoyY);
+    }
+    if (this.swingBtnContainer) {
+      this.swingBtnContainer.setScale(this.joyScale || 1);
+    }
+    if (this.gameScene?.resetTouchInput) {
+      this.gameScene.resetTouchInput();
+    }
   }
 
   layoutAll() {
     const { width, height } = this.scale;
     const safe = getSafeArea();
-    const pad = 12;
-    const compact = width < 600;
-
-    const maxPlayW = Math.min(width, height * CONFIG.MAX_DESKTOP_ASPECT);
-    const left = (width - maxPlayW) * 0.5 + safe.left + pad;
-    const right = (width + maxPlayW) * 0.5 - safe.right - pad;
-    const top = safe.top + pad;
-    const bottom = height - safe.bottom - pad;
-
-    const barScale = compact ? 0.48 : Math.min(0.68, Math.max(0.52, maxPlayW / 1850));
-    const panelW = Math.max(compact ? 174 : 210, 320 * barScale + 22);
-    const panelH = compact ? 98 : 106;
+    const L = computeHudLayout(width, height, safe, this.touchEnabled);
 
     this.panelBg.clear();
     this.panelBg.fillStyle(0x2a1822, 0.78).lineStyle(3, 0x3a2430, 1);
-    this.panelBg.fillRoundedRect(left, top, panelW, panelH, 14).strokeRoundedRect(left, top, panelW, panelH, 14);
+    this.panelBg.fillRoundedRect(L.panel.x, L.panel.y, L.panel.w, L.panel.h, 14).strokeRoundedRect(L.panel.x, L.panel.y, L.panel.w, L.panel.h, 14);
 
-    this.hpBack.setPosition(left + 11, top + 22).setScale(barScale);
-    this.hpFill.setPosition(left + 11 + 12 * barScale, top + 22).setScale(barScale);
-    this.hpText.setPosition(left + 11 + 160 * barScale, top + 22);
-    this.scoreText.setFontSize(compact ? '17px' : '21px').setPosition(left + 12, top + 38);
-    this.metaText.setFontSize(compact ? '12px' : '14px').setPosition(left + 12, top + (compact ? 62 : 65));
-    this.rivalText.setPosition(left + 12, top + (compact ? 80 : 84));
+    this.hpBack.setPosition(L.panel.x + 10, L.panel.y + 20).setScale(L.panel.barScale);
+    this.hpFill.setPosition(L.panel.x + 10 + 12 * L.panel.barScale, L.panel.y + 20).setScale(L.panel.barScale);
+    this.hpText.setFontSize(L.narrow ? '11px' : '13px').setPosition(L.panel.x + 10 + 160 * L.panel.barScale, L.panel.y + 20);
+    this.scoreText.setFontSize(L.narrow ? '15px' : '20px').setPosition(L.panel.x + 10, L.panel.y + 34);
+    this.metaText.setFontSize(L.narrow ? '11px' : '13px').setPosition(L.panel.x + 10, L.panel.y + (L.narrow ? 54 : 60));
+    this.rivalText.setFontSize(L.narrow ? '10px' : '12px').setPosition(L.panel.x + 10, L.panel.y + (L.narrow ? 70 : 79));
 
-    this.buffContainer.setPosition(left + 22, top + panelH + 28);
+    this.buffContainer.setPosition(L.buffs.x, L.buffs.y).setScale(L.narrow ? 0.86 : 1);
 
     this.clockBg.clear();
     this.clockBg.fillStyle(0x2a1822, 0.78).lineStyle(3, 0x3a2430, 1);
-    this.clockBg.fillRoundedRect(width * 0.5 - 52, top, 104, 42, 14).strokeRoundedRect(width * 0.5 - 52, top, 104, 42, 14);
-    this.clockText.setPosition(width * 0.5, top + 21);
+    this.clockBg.fillRoundedRect(L.clock.x - L.clock.w * 0.5, L.clock.y - L.clock.h * 0.5, L.clock.w, L.clock.h, 12);
+    this.clockBg.strokeRoundedRect(L.clock.x - L.clock.w * 0.5, L.clock.y - L.clock.h * 0.5, L.clock.w, L.clock.h, 12);
+    this.clockText.setFontSize(L.narrow ? '20px' : '25px').setPosition(L.clock.x, L.clock.y);
 
-    const lbW = compact ? 156 : 196;
-    const lbH = compact ? 116 : 132;
     this.lbBg.clear();
     this.lbBg.fillStyle(0x2a1822, 0.78).lineStyle(3, 0x3a2430, 1);
-    this.lbBg.fillRoundedRect(right - lbW, top, lbW, lbH, 14).strokeRoundedRect(right - lbW, top, lbW, lbH, 14);
-    this.lbCrown.setPosition(right - lbW + 16, top + 16);
-    this.lbText.setFontSize(compact ? '12px' : '14px').setPosition(right - 10, top + 8);
+    this.lbBg.fillRoundedRect(L.lb.x, L.lb.y, L.lb.w, L.lb.h, 14).strokeRoundedRect(L.lb.x, L.lb.y, L.lb.w, L.lb.h, 14);
+    this.lbCrown.setPosition(L.lb.x + 14, L.lb.y + 15);
+    this.lbText.setFontSize(L.narrow ? '11px' : '13px').setPosition(L.lb.x + L.lb.w - 8, L.lb.y + 8);
 
-    this.menuBtn.container.setPosition(right - 30, top + lbH + 20);
-    this.sfxBtn.container.setPosition(right - 92, top + lbH + 20);
-    this.musicBtn.container.setPosition(right - 150, top + lbH + 20);
+    this.menuBtn.container.setPosition(L.menuPill.x, L.menuPill.y).setScale(L.menuPill.scale);
+    this.sfxBtn.container.setPosition(L.sfxPill.x, L.sfxPill.y).setScale(L.sfxPill.scale);
+    this.musicBtn.container.setPosition(L.musicPill.x, L.musicPill.y).setScale(L.musicPill.scale);
 
-    this.countdownText.setPosition(width * 0.5, height * 0.42);
-    this.bannerText.setPosition(width * 0.5, top + 74);
-    this.respawnText.setPosition(width * 0.5, height * 0.5);
-    this.onboardingText.setPosition(width * 0.5, this.touchEnabled ? bottom - 150 : bottom - 18);
+    this.countdownText.setPosition(width * 0.5, L.countdownY);
+    this.bannerText.setFontSize(L.narrow ? '24px' : '36px').setPosition(width * 0.5, L.bannerY);
+    this.respawnText.setFontSize(L.narrow ? '26px' : '34px').setPosition(width * 0.5, height * 0.5);
+    this.onboardingText.setFontSize(L.narrow ? '12px' : '15px').setPosition(width * 0.5, L.onboardingY);
 
-    const modalScale = Math.min(1, (width - 24) / 480, (height - 24) / 428);
     this.modalDim.setPosition(width * 0.5, height * 0.5).setSize(width, height);
-    this.modal.setPosition(width * 0.5, height * 0.5).setScale(modalScale);
+    this.modal.setPosition(width * 0.5, height * 0.5).setScale(L.modalScale);
 
-    this.minimapSize = compact || this.touchEnabled ? CONFIG.MINIMAP_SIZE_MOBILE : CONFIG.MINIMAP_SIZE_DESKTOP;
-    this.minimapX = this.touchEnabled ? left : right - this.minimapSize;
-    this.minimapY = this.touchEnabled ? top + panelH + 62 : bottom - this.minimapSize;
+    this.minimapSize = L.minimap.size;
+    this.minimapX = L.minimap.x;
+    this.minimapY = L.minimap.y;
 
     if (this.touchEnabled && this.joyBase) {
-      this.defaultJoyX = left + CONFIG.TOUCH_JOYSTICK_RADIUS + 20;
-      this.defaultJoyY = bottom - CONFIG.TOUCH_JOYSTICK_RADIUS - 20;
+      this.joyScale = L.touchJoy.scale;
+      this.swingRadius = L.touchSwing.radius;
+      this.defaultJoyX = L.touchJoy.x;
+      this.defaultJoyY = L.touchJoy.y;
+      this.joyBase.setDisplaySize(L.touchJoy.radius * 2, L.touchJoy.radius * 2);
+      this.joyKnob.setDisplaySize(Math.round(62 * this.joyScale), Math.round(62 * this.joyScale));
       if (this.joyPointerId === null) {
         this.joyBase.setPosition(this.defaultJoyX, this.defaultJoyY);
         this.joyKnob.setPosition(this.defaultJoyX, this.defaultJoyY);
       }
-      this.swingBtnContainer.setPosition(
-        right - CONFIG.TOUCH_SWING_RADIUS - 20,
-        bottom - CONFIG.TOUCH_SWING_RADIUS - 20
-      );
+      this.swingBtnContainer.setPosition(L.touchSwing.x, L.touchSwing.y).setScale(this.joyScale);
     }
   }
 
@@ -697,6 +721,7 @@ export class UIScene extends Phaser.Scene {
 
     this.modalDim.setVisible(true);
     this.modal.setVisible(true);
+    this.resetTouchState();
   }
 
   drawMinimap(state) {
