@@ -77,56 +77,58 @@ export function computeHudLayout(width, height, safe = { top: 0, right: 0, botto
   const narrow = availW < 540;
   const shortH = height < 480;
 
-  // Top-left HP / Score / KO / Rival panel
-  const barScale = narrow ? Math.min(0.46, (availW * 0.44) / 320) : Math.min(0.66, Math.max(0.48, availW / 1850));
-  const panelW = narrow ? Math.max(138, Math.min(182, availW * 0.46)) : Math.max(206, 320 * barScale + 22);
+  // Top-left HP / Score / KO / Rival panel (exact symmetric height with Leaderboard on narrow!)
+  const barScale = narrow ? Math.min(0.46, (availW * 0.43) / 320) : Math.min(0.66, Math.max(0.48, availW / 1850));
+  const panelW = narrow ? Math.max(140, Math.min(182, Math.floor((availW - 8) * 0.49))) : Math.max(206, 320 * barScale + 22);
   const panelH = narrow ? 88 : 102;
   const panel = { x: left, y: top, w: panelW, h: panelH, barScale };
 
-  // Top-right Leaderboard panel
-  const lbW = narrow ? Math.max(132, Math.min(168, availW - panelW - 10)) : 196;
-  const lbH = narrow ? 104 : 130;
+  // Top-right Leaderboard panel (narrow shows max 4 compact rows -> ZERO clipping!)
+  const lbW = narrow ? Math.max(140, Math.min(182, availW - panelW - 8)) : 202;
+  const lbH = narrow ? 88 : 132;
   const lb = { x: right - lbW, y: top, w: lbW, h: lbH };
 
   // Clock placement:
-  // On wide viewports (>= 540px): cleanly centered top row between panel & lb.
-  // On narrow/portrait phones (< 540px): tucked cleanly beneath the HP panel (ZERO overlap!).
-  const clockW = narrow ? 84 : 104;
-  const clockH = narrow ? 32 : 40;
+  // Wide (>= 540px): cleanly centered top row between panel & lb.
+  // Narrow (< 540px): tucked beneath the HP panel with clean gap.
+  const clockW = narrow ? 80 : 104;
+  const clockH = narrow ? 30 : 40;
   const clock = narrow
     ? { x: left + clockW * 0.5, y: top + panelH + 8 + clockH * 0.5, w: clockW, h: clockH }
     : { x: (left + right) * 0.5, y: top + clockH * 0.5, w: clockW, h: clockH };
 
-  // Active buff chips sit cleanly below the left stack
-  const buffY = narrow ? top + panelH + 8 + clockH + 28 : top + panelH + 28;
-  const buffs = { x: left + 22, y: buffY };
-
-  // Action pills (BGM / SFX / MENU) neatly beneath Leaderboard on right
-  const pillScale = narrow ? 0.88 : 1;
+  // Action pills (BGM / SFX / MENU) neatly beneath Leaderboard with crisp 10 px gap
+  const pillScale = narrow ? 0.8 : 1;
   const pillGap = 58 * pillScale;
-  const pillY = top + lbH + 18 * pillScale + 4;
+  const pillHalfH = 14 * pillScale;
+  const pillY = top + lbH + 10 + pillHalfH;
   const menuPill = { x: right - 30 * pillScale, y: pillY, scale: pillScale, w: 60 * pillScale, h: 28 * pillScale };
   const sfxPill = { x: menuPill.x - pillGap, y: pillY, scale: pillScale, w: 52 * pillScale, h: 28 * pillScale };
   const musicPill = { x: sfxPill.x - pillGap, y: pillY, scale: pillScale, w: 52 * pillScale, h: 28 * pillScale };
 
-  // Touch controls sized comfortably for thumbs, scaled down gracefully on short screens
-  const joyScale = shortH ? 0.82 : narrow ? 0.92 : 1;
+  // Active buff chips sit cleanly below the clock on narrow, below panel on wide
+  const buffY = narrow ? top + panelH + 8 + clockH + 26 : top + panelH + 28;
+  const buffs = { x: left + 22, y: buffY };
+
+  // Touch controls sized ergonomically for thumbs without crowding the arena
+  const joyScale = shortH ? 0.78 : narrow ? 0.84 : 0.96;
   const joyRadius = Math.round(CONFIG.TOUCH_JOYSTICK_RADIUS * joyScale);
   const swingRadius = Math.round(CONFIG.TOUCH_SWING_RADIUS * joyScale);
   const dashRadius = Math.round(CONFIG.TOUCH_DASH_RADIUS * joyScale);
+  const edgePad = shortH ? 10 : 14;
   const touchJoy = {
-    x: left + joyRadius + (shortH ? 14 : 16),
-    y: bottom - joyRadius - (shortH ? 10 : 18),
+    x: left + joyRadius + edgePad,
+    y: bottom - joyRadius - edgePad,
     radius: joyRadius,
     scale: joyScale,
   };
   const touchSwing = {
-    x: right - swingRadius - (shortH ? 14 : 16),
-    y: bottom - swingRadius - (shortH ? 10 : 18),
+    x: right - swingRadius - edgePad,
+    y: bottom - swingRadius - edgePad,
     radius: swingRadius,
     scale: joyScale,
   };
-  // Small circular DASH button positioned cleanly above SWING (natural thumb arc, zero joy overlap even at 320px!)
+  // Ergonomic thumb-arc DASH button above-left of SWING (directly above on ultra-narrow < 360px)
   const touchDash = shortH
     ? {
         x: touchSwing.x - swingRadius - dashRadius - 10,
@@ -135,32 +137,32 @@ export function computeHudLayout(width, height, safe = { top: 0, right: 0, botto
         scale: joyScale,
       }
     : {
-        x: touchSwing.x - 4,
-        y: touchSwing.y - swingRadius - dashRadius - 14,
+        x: width < 360 ? touchSwing.x - 2 : touchSwing.x - 16,
+        y: touchSwing.y - swingRadius - dashRadius - 12,
         radius: dashRadius,
         scale: joyScale,
       };
 
-  // Minimap: never overlaps pills, buffs, joystick, swing, or dash button!
-  const minimapSize = shortH ? 74 : narrow || isTouch ? 86 : CONFIG.MINIMAP_SIZE_DESKTOP;
+  // Minimap: crisp 10 px breathing gap beneath pills on portrait (zero overlap!)
+  const minimapSize = shortH ? 72 : narrow ? 76 : isTouch ? 86 : CONFIG.MINIMAP_SIZE_DESKTOP;
   const minimap = isTouch
     ? shortH
       ? { x: (left + right - minimapSize) * 0.5, y: bottom - minimapSize, size: minimapSize }
-      : { x: right - minimapSize, y: pillY + 24, size: minimapSize }
+      : { x: right - minimapSize, y: pillY + pillHalfH + 10, size: minimapSize }
     : { x: right - minimapSize, y: bottom - minimapSize, size: minimapSize };
 
-  // Compact 2-line Kill Feed ticker
+  // Compact Kill Feed ticker (sits cleanly in the open corridor between clock & minimap on narrow)
   const killFeed = narrow
-    ? { x: (left + right) * 0.5, y: top + lbH + 54 }
+    ? { x: (left + clockW + right - minimapSize) * 0.5, y: top + panelH + 46 }
     : { x: (left + right) * 0.5, y: top + 58 };
 
   // Banners & onboarding
   const countdownY = height * (shortH ? 0.48 : 0.42);
-  const bannerY = narrow ? buffY + 34 : top + 102;
+  const bannerY = narrow ? buffY + 42 : top + 102;
   const onboardingY = isTouch
     ? shortH
       ? bottom - minimapSize - 22
-      : bottom - Math.max(joyRadius, swingRadius) * 2 - 44
+      : bottom - Math.max(joyRadius, swingRadius) * 2 - 42
     : bottom - 18;
 
   const modalScale = Math.min(1, (width - safe.left - safe.right - 22) / 480, (height - safe.top - safe.bottom - 22) / 444);

@@ -169,6 +169,7 @@ export const CONFIG = {
   // Camera & Viewport
   CAMERA_LERP: 0.14,
   CAMERA_ZOOM_MIN: 0.55,
+  CAMERA_ZOOM_MIN_PORTRAIT: 0.4, // wider left-right visibility on tall phone screens
   CAMERA_ZOOM_MAX: 1.15,
   BASE_VIEW_WIDTH: 1280,
   BASE_VIEW_HEIGHT: 720,

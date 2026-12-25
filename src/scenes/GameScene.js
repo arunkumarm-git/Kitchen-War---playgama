@@ -382,11 +382,18 @@ export class GameScene extends Phaser.Scene {
   applyCameraLayout() {
     const { width, height } = this.scale;
     const effectiveW = Math.min(width, height * CONFIG.MAX_DESKTOP_ASPECT);
-    const zoom = Phaser.Math.Clamp(
-      Math.min(effectiveW / CONFIG.BASE_VIEW_WIDTH, height / CONFIG.BASE_VIEW_HEIGHT),
-      CONFIG.CAMERA_ZOOM_MIN,
-      CONFIG.CAMERA_ZOOM_MAX
-    );
+    const isPortrait = height > width;
+    const zoom = isPortrait
+      ? Phaser.Math.Clamp(
+          Math.min(effectiveW / 920, height / 1380),
+          CONFIG.CAMERA_ZOOM_MIN_PORTRAIT,
+          CONFIG.CAMERA_ZOOM_MAX
+        )
+      : Phaser.Math.Clamp(
+          Math.min(effectiveW / CONFIG.BASE_VIEW_WIDTH, height / CONFIG.BASE_VIEW_HEIGHT),
+          CONFIG.CAMERA_ZOOM_MIN,
+          CONFIG.CAMERA_ZOOM_MAX
+        );
     this.cameras.main.setZoom(zoom);
 
     if (this.rushOverlay) {

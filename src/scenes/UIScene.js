@@ -136,8 +136,10 @@ export class UIScene extends Phaser.Scene {
     this.clockText = this.add.text(0, 0, '3:00', { ...label, fontSize: '26px', color: '#ffffff' }).setOrigin(0.5);
 
     this.lbBg = this.add.graphics();
-    this.lbCrown = this.add.image(0, 0, 'ui_crown').setDisplaySize(18, 18);
-    this.lbText = this.add.text(0, 0, '', { ...label, fontSize: '14px', lineSpacing: 5 }).setOrigin(1, 0);
+    this.lbCrown = this.add.image(0, 0, 'ui_crown').setDisplaySize(16, 16);
+    this.lbNameText = this.add.text(0, 0, '', { ...label, fontSize: '12px', strokeThickness: 3, lineSpacing: 3 }).setOrigin(0, 0);
+    this.lbScoreText = this.add.text(0, 0, '', { ...label, fontSize: '12px', color: '#ffe066', strokeThickness: 3, lineSpacing: 3, align: 'right' }).setOrigin(1, 0);
+    this.isNarrowHud = false;
 
     this.musicBtn = this.createPill('BGM', 52, () => {
       if (!this.audio) return;
@@ -318,10 +320,10 @@ export class UIScene extends Phaser.Scene {
     // Full-screen non-interactive damage flash & low-HP vignette
     this.vignetteG = this.add.graphics().setDepth(-5);
 
-    // 2-line live Kill Feed ticker
+    // Sleek compact Kill Feed ticker (subtle pill background so text stays legible over crates/walls)
     this.killFeedTexts = [
-      this.add.text(0, 0, '', { fontFamily: FONT, fontSize: '12px', fontStyle: 'bold', color: '#fff8ec', stroke: '#3a2430', strokeThickness: 3 }).setOrigin(0.5, 0).setVisible(false),
-      this.add.text(0, 0, '', { fontFamily: FONT, fontSize: '12px', fontStyle: 'bold', color: '#fff8ec', stroke: '#3a2430', strokeThickness: 3 }).setOrigin(0.5, 0).setVisible(false),
+      this.add.text(0, 0, '', { fontFamily: FONT, fontSize: '12px', fontStyle: 'bold', color: '#fff8ec', backgroundColor: '#2a1822b8', padding: { x: 8, y: 2 } }).setOrigin(0.5, 0).setVisible(false),
+      this.add.text(0, 0, '', { fontFamily: FONT, fontSize: '12px', fontStyle: 'bold', color: '#fff8ec', backgroundColor: '#2a1822b8', padding: { x: 8, y: 2 } }).setOrigin(0.5, 0).setVisible(false),
     ];
 
     // Live in-match Achievement slide-in toast
@@ -574,16 +576,17 @@ export class UIScene extends Phaser.Scene {
   }
 
   buildTouchControls() {
+    this.joyRim = this.add.graphics().setDepth(39);
     this.joyBase = this.add
       .image(0, 0, 'ui_joystick_base')
       .setDisplaySize(CONFIG.TOUCH_JOYSTICK_RADIUS * 2, CONFIG.TOUCH_JOYSTICK_RADIUS * 2)
-      .setAlpha(0.78)
+      .setAlpha(0.92)
       .setDepth(40);
     this.joyActiveRing = this.add.graphics().setDepth(41).setVisible(false);
     this.joyKnob = this.add
       .image(0, 0, 'ui_joystick_knob')
       .setDisplaySize(64, 64)
-      .setAlpha(0.95)
+      .setAlpha(0.98)
       .setDepth(42);
 
     this.swingBtnContainer = this.add.container(0, 0).setDepth(42);
@@ -657,6 +660,9 @@ export class UIScene extends Phaser.Scene {
       const mag = maxD > 0 ? clamped / maxD : 0;
 
       this.joyKnob.setPosition(this.joyOrigin.x + nx * clamped, this.joyOrigin.y + ny * clamped);
+      if (this.joyRim) {
+        this.joyRim.setPosition(this.joyOrigin.x, this.joyOrigin.y);
+      }
       this.joyActiveRing
         .clear()
         .lineStyle(4, 0xffe066, 0.95)
@@ -733,8 +739,9 @@ export class UIScene extends Phaser.Scene {
       if (ev.pointerId === this.joyPointerId) {
         this.joyPointerId = null;
         this.joyActiveRing.setVisible(false);
-        this.joyBase.setPosition(this.defaultJoyX, this.defaultJoyY).setAlpha(0.78);
+        this.joyBase.setPosition(this.defaultJoyX, this.defaultJoyY).setAlpha(0.92);
         this.joyKnob.setPosition(this.defaultJoyX, this.defaultJoyY);
+        if (this.joyRim) this.joyRim.setPosition(this.defaultJoyX, this.defaultJoyY);
         this.gameScene.setTouchMove(0, 0);
         try { canvas.releasePointerCapture(ev.pointerId); } catch {}
       }
@@ -779,8 +786,9 @@ export class UIScene extends Phaser.Scene {
       this.joyActiveRing.setVisible(false);
     }
     if (this.joyBase && Number.isFinite(this.defaultJoyX)) {
-      this.joyBase.setPosition(this.defaultJoyX, this.defaultJoyY).setAlpha(0.78);
+      this.joyBase.setPosition(this.defaultJoyX, this.defaultJoyY).setAlpha(0.92);
       this.joyKnob.setPosition(this.defaultJoyX, this.defaultJoyY);
+      if (this.joyRim) this.joyRim.setPosition(this.defaultJoyX, this.defaultJoyY);
     }
     if (this.swingBtnContainer) {
       this.swingBtnContainer.setScale(this.joyScale || 1);
@@ -802,26 +810,34 @@ export class UIScene extends Phaser.Scene {
     this.panelBg.fillStyle(0x2a1822, 0.78).lineStyle(3, 0x3a2430, 1);
     this.panelBg.fillRoundedRect(L.panel.x, L.panel.y, L.panel.w, L.panel.h, 14).strokeRoundedRect(L.panel.x, L.panel.y, L.panel.w, L.panel.h, 14);
 
-    this.hpBack.setPosition(L.panel.x + 10, L.panel.y + 20).setScale(L.panel.barScale);
-    this.hpFill.setPosition(L.panel.x + 10 + 12 * L.panel.barScale, L.panel.y + 20).setScale(L.panel.barScale);
-    this.hpText.setFontSize(L.narrow ? '11px' : '13px').setPosition(L.panel.x + 10 + 160 * L.panel.barScale, L.panel.y + 20);
-    this.scoreText.setFontSize(L.narrow ? '15px' : '20px').setPosition(L.panel.x + 10, L.panel.y + 34);
-    this.metaText.setFontSize(L.narrow ? '11px' : '13px').setPosition(L.panel.x + 10, L.panel.y + (L.narrow ? 54 : 60));
-    this.rivalText.setFontSize(L.narrow ? '10px' : '12px').setPosition(L.panel.x + 10, L.panel.y + (L.narrow ? 70 : 79));
+    this.isNarrowHud = L.narrow;
+    this.hpBack.setPosition(L.panel.x + 10, L.panel.y + 19).setScale(L.panel.barScale);
+    this.hpFill.setPosition(L.panel.x + 10 + 12 * L.panel.barScale, L.panel.y + 19).setScale(L.panel.barScale);
+    this.hpText.setFontSize(L.narrow ? '11px' : '13px').setPosition(L.panel.x + 10 + 160 * L.panel.barScale, L.panel.y + 19);
+    this.scoreText.setFontSize(L.narrow ? '15px' : '20px').setPosition(L.panel.x + 10, L.panel.y + 32);
+    this.metaText.setFontSize(L.narrow ? '10px' : '13px').setPosition(L.panel.x + 10, L.panel.y + (L.narrow ? 52 : 59));
+    this.rivalText.setFontSize(L.narrow ? '10px' : '12px').setPosition(L.panel.x + 10, L.panel.y + (L.narrow ? 68 : 79));
 
-    this.buffContainer.setPosition(L.buffs.x, L.buffs.y).setScale(L.narrow ? 0.86 : 1);
+    this.buffContainer.setPosition(L.buffs.x, L.buffs.y).setScale(L.narrow ? 0.84 : 1);
 
     this.clockBg.clear();
-    this.clockBg.fillStyle(0x2a1822, 0.78).lineStyle(3, 0x3a2430, 1);
+    this.clockBg.fillStyle(0x2a1822, 0.82).lineStyle(3, 0x3a2430, 1);
     this.clockBg.fillRoundedRect(L.clock.x - L.clock.w * 0.5, L.clock.y - L.clock.h * 0.5, L.clock.w, L.clock.h, 12);
     this.clockBg.strokeRoundedRect(L.clock.x - L.clock.w * 0.5, L.clock.y - L.clock.h * 0.5, L.clock.w, L.clock.h, 12);
-    this.clockText.setFontSize(L.narrow ? '20px' : '25px').setPosition(L.clock.x, L.clock.y);
+    this.clockText.setFontSize(L.narrow ? '18px' : '25px').setPosition(L.clock.x, L.clock.y);
 
     this.lbBg.clear();
-    this.lbBg.fillStyle(0x2a1822, 0.78).lineStyle(3, 0x3a2430, 1);
+    this.lbBg.fillStyle(0x2a1822, 0.82).lineStyle(3, 0x3a2430, 1);
     this.lbBg.fillRoundedRect(L.lb.x, L.lb.y, L.lb.w, L.lb.h, 14).strokeRoundedRect(L.lb.x, L.lb.y, L.lb.w, L.lb.h, 14);
-    this.lbCrown.setPosition(L.lb.x + 14, L.lb.y + 15);
-    this.lbText.setFontSize(L.narrow ? '11px' : '13px').setPosition(L.lb.x + L.lb.w - 8, L.lb.y + 8);
+    this.lbCrown.setDisplaySize(L.narrow ? 14 : 16, L.narrow ? 14 : 16).setPosition(L.lb.x + 14, L.lb.y + (L.narrow ? 15 : 17));
+    this.lbNameText
+      .setFontSize(L.narrow ? '11px' : '12px')
+      .setLineSpacing(L.narrow ? 3 : 5)
+      .setPosition(L.lb.x + 25, L.lb.y + (L.narrow ? 8 : 9));
+    this.lbScoreText
+      .setFontSize(L.narrow ? '11px' : '12px')
+      .setLineSpacing(L.narrow ? 3 : 5)
+      .setPosition(L.lb.x + L.lb.w - 9, L.lb.y + (L.narrow ? 8 : 9));
 
     this.menuBtn.container.setPosition(L.menuPill.x, L.menuPill.y).setScale(L.menuPill.scale);
     this.sfxBtn.container.setPosition(L.sfxPill.x, L.sfxPill.y).setScale(L.sfxPill.scale);
@@ -850,7 +866,7 @@ export class UIScene extends Phaser.Scene {
     this.killFeedPos = L.killFeed;
     const feedOffsetY = isOnline && !L.narrow ? 34 : 0;
     this.killFeedTexts.forEach((t, i) => {
-      t.setFontSize(L.narrow ? '11px' : '12px').setPosition(L.killFeed.x, L.killFeed.y + feedOffsetY + i * 17);
+      t.setFontSize(L.narrow ? '10px' : '12px').setPosition(L.killFeed.x, L.killFeed.y + feedOffsetY + i * (L.narrow ? 19 : 21));
     });
     this.achToast.setPosition(width * 0.5, this.achToast.visible ? Math.max(76, safe.top + 66) : -70);
 
@@ -861,6 +877,14 @@ export class UIScene extends Phaser.Scene {
       this.dashRadius = L.touchDash.radius;
       this.defaultJoyX = L.touchJoy.x;
       this.defaultJoyY = L.touchJoy.y;
+      if (this.joyRim) {
+        this.joyRim.clear();
+        this.joyRim.fillStyle(0x2a1822, 0.28).fillCircle(0, 0, L.touchJoy.radius + 3);
+        this.joyRim.lineStyle(5, 0x3a2430, 0.65).strokeCircle(0, 0, L.touchJoy.radius + 2);
+        if (this.joyPointerId === null) {
+          this.joyRim.setPosition(this.defaultJoyX, this.defaultJoyY);
+        }
+      }
       this.joyBase.setDisplaySize(L.touchJoy.radius * 2, L.touchJoy.radius * 2);
       this.joyKnob.setDisplaySize(Math.round(62 * this.joyScale), Math.round(62 * this.joyScale));
       if (this.joyPointerId === null) {
@@ -903,13 +927,16 @@ export class UIScene extends Phaser.Scene {
   }
 
   pushKillFeed({ attackerName, victimName, cause, isLocalAttacker, isLocalVictim }) {
+    const clean = (n) => (this.isNarrowHud ? String(n || '').replace(/^Chef\s+/i, '') : n);
+    const atk = clean(attackerName);
+    const vic = clean(victimName);
     let text;
     if (cause === 'stove') {
-      text = `${victimName} got toasted!`;
+      text = `${vic} got toasted!`;
     } else if (cause === 'fire') {
-      text = `${attackerName || 'Fire'} seared ${victimName}`;
+      text = `${atk || 'Fire'} seared ${vic}`;
     } else {
-      text = `${attackerName || 'Chef'} KO'd ${victimName}`;
+      text = `${atk || 'Chef'} KO'd ${vic}`;
     }
     const color = isLocalAttacker ? '#ffe066' : isLocalVictim ? '#ff8a80' : '#fff8ec';
     this.killFeedItems.unshift({ text, color, life: 4.2 });
@@ -1246,15 +1273,23 @@ export class UIScene extends Phaser.Scene {
       this.clockText.setColor('#ffffff');
     }
 
-    const lines = ranking.slice(0, 5).map((c, i) => {
+    const maxRows = this.isNarrowHud ? 3 : 5;
+    const maxNameLen = this.isNarrowHud ? 9 : 11;
+    const nameLines = [];
+    const scoreLines = [];
+    const slice = ranking.slice(0, maxRows);
+    slice.forEach((c, i) => {
       const prefix = c.id === this.localId ? '▸ ' : `${i + 1}. `;
-      const nm = c.name.length > 10 ? c.name.slice(0, 9) + '…' : c.name;
-      return `${prefix}${nm}: ${c.score}`;
+      const nm = c.name.length > maxNameLen ? c.name.slice(0, maxNameLen - 1) + '…' : c.name;
+      nameLines.push(`${prefix}${nm}`);
+      scoreLines.push(`${c.score}`);
     });
-    if (myRank >= 5 && localChef) {
-      lines.push(`▸ #${myRank + 1} You: ${localChef.score}`);
+    if (myRank >= maxRows && localChef) {
+      nameLines.push(`▸ #${myRank + 1} You`);
+      scoreLines.push(`${localChef.score}`);
     }
-    this.lbText.setText(lines.join('\n'));
+    this.lbNameText.setText(nameLines.join('\n'));
+    this.lbScoreText.setText(scoreLines.join('\n'));
 
     if (!this.onboardingDismissed && this.gameScene.hasMovedOnce && this.gameScene.hasSwungOnce) {
       this.onboardingDismissed = true;
@@ -1312,8 +1347,9 @@ export class UIScene extends Phaser.Scene {
       this.killFeedItems[i].life -= dt;
       if (this.killFeedItems[i].life <= 0) this.killFeedItems.splice(i, 1);
     }
+    const maxFeed = this.isNarrowHud ? 1 : 2;
     for (let i = 0; i < 2; i++) {
-      const item = this.killFeedItems[i];
+      const item = i < maxFeed ? this.killFeedItems[i] : null;
       const txt = this.killFeedTexts[i];
       if (!item) {
         txt.setVisible(false);
