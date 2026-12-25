@@ -4,20 +4,42 @@ import { createBotController } from '../bots/botAI.js';
 
 /**
  * Session abstraction separating GameScene from offline vs multiplayer execution.
- * Milestone 1 runs offline with 1 local player + 7 bots.
- * Milestone 3 extends this same interface with Playgama Bridge rooms, host/client snapshots & handover.
+ * Supports normal matches, MenuScene live bot demo (allBots: true), and future M3 online rooms.
  */
-export function createOfflineSession({ localId = 'player_local', localName = 'You', seed = Date.now() } = {}) {
-  const players = [{ id: localId, name: localName, isBot: false }];
-  for (let i = 0; i < CONFIG.MAX_CHEFS - 1; i++) {
+export function createOfflineSession({
+  localId = 'player_local',
+  localName = 'You',
+  preferredCuisine = null,
+  seed = Date.now(),
+  skipCountdown = false,
+  allBots = false,
+} = {}) {
+  const players = [];
+  if (allBots) {
+    for (let i = 0; i < CONFIG.MAX_CHEFS; i++) {
+      players.push({
+        id: `demo_${i + 1}`,
+        name: CONFIG.BOT_NAMES[i % CONFIG.BOT_NAMES.length],
+        isBot: true,
+      });
+    }
+  } else {
     players.push({
-      id: `bot_${i + 1}`,
-      name: CONFIG.BOT_NAMES[i % CONFIG.BOT_NAMES.length],
-      isBot: true,
+      id: localId,
+      name: localName,
+      isBot: false,
+      cuisine: preferredCuisine || null,
     });
+    for (let i = 0; i < CONFIG.MAX_CHEFS - 1; i++) {
+      players.push({
+        id: `bot_${i + 1}`,
+        name: CONFIG.BOT_NAMES[i % CONFIG.BOT_NAMES.length],
+        isBot: true,
+      });
+    }
   }
 
-  const sim = createSimulation({ seed, players });
+  const sim = createSimulation({ seed, players, skipCountdown });
   const bots = createBotController((seed ^ 0x9e3779b9) >>> 0);
 
   let accumulator = 0;
@@ -31,7 +53,7 @@ export function createOfflineSession({ localId = 'player_local', localName = 'Yo
 
     while (accumulator >= fixedDt) {
       const inputs = bots.computeInputs(sim.state, fixedDt);
-      if (localInput) {
+      if (!allBots && localInput) {
         inputs[localId] = localInput;
       }
       const tickEvents = sim.step(fixedDt, inputs);
@@ -52,13 +74,14 @@ export function createOfflineSession({ localId = 'player_local', localName = 'Yo
 
   return {
     mode: 'offline',
-    localId,
+    localId: allBots ? null : localId,
     get state() {
       return sim.state;
     },
     getPlayers: () => players,
     getLeaderboard: () => sim.getLeaderboard(),
     getChefById: (id) => sim.getChefById(id),
+    spawnPowerupAt: (type, x, y) => sim.spawnPowerupAt(type, x, y),
     step,
     startNewRound,
   };

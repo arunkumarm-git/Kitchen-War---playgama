@@ -1,5 +1,10 @@
 import { CONFIG } from '../config.js';
-import { INGREDIENT_TYPES, MATCH_PHASE, SIM_EVENT } from './constants.js';
+import {
+  INGREDIENT_TYPES,
+  POWERUP_TYPES,
+  MATCH_PHASE,
+  SIM_EVENT,
+} from './constants.js';
 import {
   circlesOverlap,
   clamp,
@@ -9,13 +14,20 @@ import {
   getPanWorldPose,
   moveAngleToward,
 } from './collision.js';
+import {
+  createArenaObstacles,
+  isInPot,
+  isPointBlocked,
+  resolveObstacleCollisions,
+} from './map.js';
 import { createRng } from './rng.js';
 
-function createChefEntity({ id, name, isBot, x, y, angle }) {
+function createChefEntity({ id, name, isBot, cuisine, x, y, angle }) {
   return {
     id,
     name,
     isBot,
+    cuisine: cuisine || null,
     x,
     y,
     vx: 0,
@@ -40,6 +52,20 @@ function createChefEntity({ id, name, isBot, x, y, angle }) {
     respawnTimer: 0,
     spawnProtect: CONFIG.SPAWN_PROTECT_TIME,
     hitFlash: 0,
+    stoveCooldown: 0,
+    fireHitCooldown: 0,
+    // Power-up states
+    hasShield: false,
+    speedTimer: 0,
+    magnetTimer: 0,
+    giantPanTimer: 0,
+    fireTimer: 0,
+    fireDropTimer: 0,
+    freezeTimer: 0,
+    // Visual / streak metadata
+    inPot: false,
+    streakCount: 0,
+    streakTimer: 0,
     walkPhase: 0,
     moving: false,
   };
@@ -47,56 +73,82 @@ function createChefEntity({ id, name, isBot, x, y, angle }) {
 
 /**
  * Pure game simulation: no Phaser, no DOM, no network imports.
- * Shared by offline mode and the multiplayer host in Milestone 3.
+ * Shared by offline mode, MenuScene live preview, and Milestone 3 multiplayer host.
  */
-export function createSimulation({ seed = Date.now(), players = [] } = {}) {
+export function createSimulation({
+  seed = Date.now(),
+  players = [],
+  skipCountdown = false,
+} = {}) {
   const rng = createRng(seed >>> 0);
+  const obstacles = createArenaObstacles();
+
   const state = {
     seed: seed >>> 0,
-    phase: MATCH_PHASE.PLAYING,
+    phase: skipCountdown ? MATCH_PHASE.PLAYING : MATCH_PHASE.COUNTDOWN,
     round: 1,
+    countdownBeat: CONFIG.COUNTDOWN_SECONDS,
+    countdownTimer: CONFIG.COUNTDOWN_BEAT_DURATION,
     timeRemaining: CONFIG.MATCH_DURATION,
+    rushActive: false,
     elapsed: 0,
-    spawnTimer: 0,
+    ingredientSpawnTimer: 0,
+    powerupSpawnTimer: 0,
     nextIngredientId: 1,
+    nextPowerupId: 1,
+    nextFirePatchId: 1,
+    obstacles,
     chefs: [],
     ingredients: [],
+    powerups: [],
+    firePatches: [],
     winnerId: null,
   };
 
+  function findOpenPoint(radius, margin, extraPad = CONFIG.OBSTACLES.SPAWN_CLEARANCE) {
+    const minX = CONFIG.WALL_THICKNESS + margin;
+    const maxX = CONFIG.ARENA_WIDTH - CONFIG.WALL_THICKNESS - margin;
+    const minY = CONFIG.WALL_THICKNESS + margin;
+    const maxY = CONFIG.ARENA_HEIGHT - CONFIG.WALL_THICKNESS - margin;
+
+    for (let attempt = 0; attempt < 28; attempt++) {
+      const x = rng.range(minX, maxX);
+      const y = rng.range(minY, maxY);
+      if (isPointBlocked(x, y, radius, state.obstacles, extraPad)) continue;
+      let inFire = false;
+      for (const fp of state.firePatches) {
+        if (circlesOverlap(x, y, radius, fp.x, fp.y, fp.radius + 14)) {
+          inFire = true;
+          break;
+        }
+      }
+      if (!inFire) return { x, y };
+    }
+    return { x: CONFIG.ARENA_WIDTH * 0.5, y: CONFIG.ARENA_HEIGHT * 0.5 };
+  }
+
   function pickSafeSpawn(excludeId = null) {
-    let best = {
-      x: rng.range(CONFIG.SPAWN_MARGIN + CONFIG.WALL_THICKNESS, CONFIG.ARENA_WIDTH - CONFIG.SPAWN_MARGIN - CONFIG.WALL_THICKNESS),
-      y: rng.range(CONFIG.SPAWN_MARGIN + CONFIG.WALL_THICKNESS, CONFIG.ARENA_HEIGHT - CONFIG.SPAWN_MARGIN - CONFIG.WALL_THICKNESS),
-    };
-    let bestMinDistSq = -1;
+    let best = findOpenPoint(CONFIG.CHEF_RADIUS, CONFIG.SPAWN_MARGIN, 48);
+    let bestScore = -1;
 
     for (let i = 0; i < CONFIG.SPAWN_CANDIDATES; i++) {
-      const cx = rng.range(
-        CONFIG.WALL_THICKNESS + CONFIG.SPAWN_MARGIN,
-        CONFIG.ARENA_WIDTH - CONFIG.WALL_THICKNESS - CONFIG.SPAWN_MARGIN
-      );
-      const cy = rng.range(
-        CONFIG.WALL_THICKNESS + CONFIG.SPAWN_MARGIN,
-        CONFIG.ARENA_HEIGHT - CONFIG.WALL_THICKNESS - CONFIG.SPAWN_MARGIN
-      );
-
+      const pt = findOpenPoint(CONFIG.CHEF_RADIUS, CONFIG.SPAWN_MARGIN, 48);
       let minDSq = Infinity;
       for (const other of state.chefs) {
         if (!other.alive || other.id === excludeId) continue;
-        const d = distSq(cx, cy, other.x, other.y);
+        const d = distSq(pt.x, pt.y, other.x, other.y);
         if (d < minDSq) minDSq = d;
       }
-      if (minDSq === Infinity) return { x: cx, y: cy };
-      if (minDSq > bestMinDistSq) {
-        bestMinDistSq = minDSq;
-        best = { x: cx, y: cy };
+      if (minDSq === Infinity) return pt;
+      if (minDSq > bestScore) {
+        bestScore = minDSq;
+        best = pt;
       }
     }
     return best;
   }
 
-  function spawnIngredient(x, y, type = null, pickupDelay = 0, vx = 0, vy = 0) {
+  function spawnIngredient(x, y, type = null, pickupDelay = 0, vx = 0, vy = 0, isGolden = false) {
     if (state.ingredients.length >= CONFIG.MAX_INGREDIENTS) return null;
     const ing = {
       id: state.nextIngredientId++,
@@ -105,39 +157,66 @@ export function createSimulation({ seed = Date.now(), players = [] } = {}) {
       y,
       vx,
       vy,
+      isGolden,
       pickupDelay,
       bobOffset: rng.range(0, Math.PI * 2),
     };
     clampToArena(ing, CONFIG.INGREDIENT_RADIUS);
+    resolveObstacleCollisions(ing, CONFIG.INGREDIENT_RADIUS + 4, state.obstacles);
     state.ingredients.push(ing);
     return ing;
   }
 
   function spawnRandomIngredient() {
-    const pad = CONFIG.WALL_THICKNESS + CONFIG.INGREDIENT_SPAWN_MARGIN;
-    const x = rng.range(pad, CONFIG.ARENA_WIDTH - pad);
-    const y = rng.range(pad, CONFIG.ARENA_HEIGHT - pad);
-    return spawnIngredient(x, y);
+    const pt = findOpenPoint(CONFIG.INGREDIENT_RADIUS, CONFIG.INGREDIENT_SPAWN_MARGIN, 22);
+    const isGolden = state.rushActive && rng.next() < CONFIG.GOLDEN_INGREDIENT_CHANCE;
+    return spawnIngredient(pt.x, pt.y, null, 0, 0, 0, isGolden);
+  }
+
+  function spawnRandomPowerup(forcedType = null) {
+    if (state.powerups.length >= CONFIG.POWERUPS.MAX_ACTIVE) return null;
+    const pt = findOpenPoint(CONFIG.POWERUPS.RADIUS, CONFIG.INGREDIENT_SPAWN_MARGIN, 34);
+    const p = {
+      id: state.nextPowerupId++,
+      type: forcedType || rng.pick(POWERUP_TYPES),
+      x: pt.x,
+      y: pt.y,
+      bobOffset: rng.range(0, Math.PI * 2),
+    };
+    state.powerups.push(p);
+    return p;
+  }
+
+  function clearChefBuffs(chef) {
+    chef.hasShield = false;
+    chef.speedTimer = 0;
+    chef.magnetTimer = 0;
+    chef.giantPanTimer = 0;
+    chef.fireTimer = 0;
+    chef.fireDropTimer = 0;
+    chef.freezeTimer = 0;
+    chef.stoveCooldown = 0;
+    chef.fireHitCooldown = 0;
+    chef.inPot = false;
   }
 
   function initRoster(roster) {
     state.chefs = [];
-    const cx = CONFIG.ARENA_WIDTH / 2;
-    const cy = CONFIG.ARENA_HEIGHT / 2;
-    const ringRadius = 520;
+    const cx = CONFIG.ARENA_WIDTH * 0.5;
+    const cy = CONFIG.ARENA_HEIGHT * 0.5;
+    const ringRadius = 310; // completely clear inside the 4 pots
     const total = Math.max(1, roster.length);
 
     roster.forEach((p, idx) => {
       const a = (idx / total) * Math.PI * 2;
-      const sx = cx + Math.cos(a) * ringRadius;
-      const sy = cy + Math.sin(a) * ringRadius;
       state.chefs.push(
         createChefEntity({
           id: p.id,
           name: p.name,
           isBot: !!p.isBot,
-          x: sx,
-          y: sy,
+          cuisine: p.cuisine || null,
+          x: cx + Math.cos(a) * ringRadius,
+          y: cy + Math.sin(a) * ringRadius,
           angle: a + Math.PI,
         })
       );
@@ -145,17 +224,25 @@ export function createSimulation({ seed = Date.now(), players = [] } = {}) {
   }
 
   function resetRound(events = [], keepRoster = true) {
-    state.phase = MATCH_PHASE.PLAYING;
+    state.phase = skipCountdown ? MATCH_PHASE.PLAYING : MATCH_PHASE.COUNTDOWN;
+    state.countdownBeat = CONFIG.COUNTDOWN_SECONDS;
+    state.countdownTimer = CONFIG.COUNTDOWN_BEAT_DURATION;
     state.timeRemaining = CONFIG.MATCH_DURATION;
-    state.spawnTimer = 0;
+    state.rushActive = false;
+    state.ingredientSpawnTimer = 0;
+    state.powerupSpawnTimer = 0;
     state.winnerId = null;
     state.ingredients = [];
+    state.powerups = [];
+    state.firePatches = [];
     state.nextIngredientId = 1;
+    state.nextPowerupId = 1;
+    state.nextFirePatchId = 1;
 
     if (keepRoster && state.chefs.length > 0) {
-      const cx = CONFIG.ARENA_WIDTH / 2;
-      const cy = CONFIG.ARENA_HEIGHT / 2;
-      const ringRadius = 520;
+      const cx = CONFIG.ARENA_WIDTH * 0.5;
+      const cy = CONFIG.ARENA_HEIGHT * 0.5;
+      const ringRadius = 310;
       state.chefs.forEach((chef, idx) => {
         const a = (idx / state.chefs.length) * Math.PI * 2;
         chef.x = cx + Math.cos(a) * ringRadius;
@@ -180,8 +267,11 @@ export function createSimulation({ seed = Date.now(), players = [] } = {}) {
         chef.respawnTimer = 0;
         chef.spawnProtect = CONFIG.SPAWN_PROTECT_TIME;
         chef.hitFlash = 0;
+        chef.streakCount = 0;
+        chef.streakTimer = 0;
         chef.walkPhase = 0;
         chef.moving = false;
+        clearChefBuffs(chef);
       });
     } else {
       initRoster(players);
@@ -190,8 +280,16 @@ export function createSimulation({ seed = Date.now(), players = [] } = {}) {
     for (let i = 0; i < CONFIG.TARGET_INGREDIENTS; i++) {
       spawnRandomIngredient();
     }
+    for (let i = 0; i < CONFIG.POWERUPS.INITIAL_COUNT; i++) {
+      spawnRandomPowerup();
+    }
 
     events.push({ type: SIM_EVENT.ROUND_STARTED, round: state.round });
+    if (state.phase === MATCH_PHASE.COUNTDOWN) {
+      events.push({ type: SIM_EVENT.COUNTDOWN, beat: state.countdownBeat });
+    } else {
+      events.push({ type: SIM_EVENT.MATCH_STARTED, round: state.round });
+    }
   }
 
   function startNewRound() {
@@ -216,10 +314,8 @@ export function createSimulation({ seed = Date.now(), players = [] } = {}) {
     chef.swingBuffer = 0;
     chef.swingId += 1;
     chef.hitIds.clear();
-    // Attacking ends spawn protection early for fair arena play
     chef.spawnProtect = 0;
 
-    // Small forward lunge impulse
     chef.kbVx += Math.cos(chef.angle) * CONFIG.SWING_LUNGE_SPEED;
     chef.kbVy += Math.sin(chef.angle) * CONFIG.SWING_LUNGE_SPEED;
 
@@ -243,13 +339,25 @@ export function createSimulation({ seed = Date.now(), players = [] } = {}) {
     victim.vy = 0;
     victim.kbVx = 0;
     victim.kbVy = 0;
+    victim.streakCount = 0;
+    victim.streakTimer = 0;
 
     if (attacker && attacker.id !== victim.id) {
       attacker.score += CONFIG.KILL_SCORE;
       attacker.kills += 1;
+      attacker.streakCount = attacker.streakTimer > 0 ? attacker.streakCount + 1 : 1;
+      attacker.streakTimer = CONFIG.STREAK_WINDOW;
+      if (attacker.streakCount >= 2) {
+        events.push({
+          type: SIM_EVENT.STREAK,
+          chefId: attacker.id,
+          count: attacker.streakCount,
+          x: attacker.x,
+          y: attacker.y,
+        });
+      }
     }
 
-    // Drop half of loser's collected ingredients
     const dropCount = Math.floor(victim.ingredientsCount * CONFIG.DROP_FRACTION);
     for (let i = 0; i < dropCount; i++) {
       const a = rng.range(0, Math.PI * 2);
@@ -260,12 +368,14 @@ export function createSimulation({ seed = Date.now(), players = [] } = {}) {
         rng.pick(INGREDIENT_TYPES),
         CONFIG.DROP_PICKUP_DELAY,
         Math.cos(a) * speed,
-        Math.sin(a) * speed
+        Math.sin(a) * speed,
+        false
       );
     }
 
     victim.ingredientsCount = 0;
     victim.panScale = CONFIG.PAN_MIN_SCALE;
+    clearChefBuffs(victim);
 
     events.push({
       type: SIM_EVENT.DEFEAT,
@@ -277,20 +387,111 @@ export function createSimulation({ seed = Date.now(), players = [] } = {}) {
     });
   }
 
+  function applyPowerup(chef, type, events) {
+    switch (type) {
+      case 'speed':
+        chef.speedTimer = CONFIG.POWERUPS.SPEED_DURATION;
+        break;
+      case 'shield':
+        chef.hasShield = true;
+        break;
+      case 'magnet':
+        chef.magnetTimer = CONFIG.POWERUPS.MAGNET_DURATION;
+        break;
+      case 'giant_pan':
+        chef.giantPanTimer = CONFIG.POWERUPS.GIANT_PAN_DURATION;
+        break;
+      case 'fire':
+        chef.fireTimer = CONFIG.POWERUPS.FIRE_DURATION;
+        chef.fireDropTimer = 0.05; // drop first sizzling patch right away
+        break;
+      case 'freeze': {
+        const rSq = CONFIG.POWERUPS.FREEZE_WAVE_RADIUS * CONFIG.POWERUPS.FREEZE_WAVE_RADIUS;
+        for (const other of state.chefs) {
+          if (!other.alive || other.id === chef.id) continue;
+          if (distSq(chef.x, chef.y, other.x, other.y) <= rSq) {
+            other.freezeTimer = CONFIG.POWERUPS.FREEZE_DURATION;
+          }
+        }
+        events.push({
+          type: SIM_EVENT.FREEZE_WAVE,
+          chefId: chef.id,
+          x: chef.x,
+          y: chef.y,
+          radius: CONFIG.POWERUPS.FREEZE_WAVE_RADIUS,
+        });
+        break;
+      }
+      case 'health':
+        chef.hp = Math.min(chef.maxHp, chef.hp + CONFIG.POWERUPS.HEALTH_AMOUNT);
+        break;
+      default:
+        break;
+    }
+
+    events.push({
+      type: SIM_EVENT.POWERUP_COLLECTED,
+      chefId: chef.id,
+      powerupType: type,
+      x: chef.x,
+      y: chef.y,
+    });
+  }
+
   function step(dt, inputs = {}) {
     const events = [];
     const safeDt = clamp(dt, 0, CONFIG.MAX_FRAME_DT);
+    state.elapsed += safeDt;
 
-    if (state.phase !== MATCH_PHASE.PLAYING) {
+    if (state.phase === MATCH_PHASE.ROUND_OVER) {
       return events;
     }
 
-    state.elapsed += safeDt;
+    // Countdown phase: chefs can aim their pans, match starts on GO!
+    if (state.phase === MATCH_PHASE.COUNTDOWN) {
+      for (const chef of state.chefs) {
+        const input = inputs[chef.id];
+        if (input && Number.isFinite(input.angle)) {
+          chef.angle = moveAngleToward(chef.angle, input.angle, CONFIG.CHEF_TURN_RATE * safeDt);
+        }
+      }
+      state.countdownTimer -= safeDt;
+      if (state.countdownTimer <= 0) {
+        state.countdownBeat -= 1;
+        state.countdownTimer = CONFIG.COUNTDOWN_BEAT_DURATION;
+        if (state.countdownBeat > 0) {
+          events.push({ type: SIM_EVENT.COUNTDOWN, beat: state.countdownBeat });
+        } else {
+          state.phase = MATCH_PHASE.PLAYING;
+          events.push({ type: SIM_EVENT.MATCH_STARTED, round: state.round });
+        }
+      }
+      return events;
+    }
+
     state.timeRemaining = Math.max(0, state.timeRemaining - safeDt);
 
-    // 1. Update chefs (movement, timers, swing initiation)
+    // Final 60s Kitchen Rush escalation
+    if (!state.rushActive && state.timeRemaining <= CONFIG.FINAL_RUSH_TIME) {
+      state.rushActive = true;
+      events.push({ type: SIM_EVENT.RUSH_START });
+    }
+
+    // 1. Update fire patches
+    for (let i = state.firePatches.length - 1; i >= 0; i--) {
+      state.firePatches[i].life -= safeDt;
+      if (state.firePatches[i].life <= 0) {
+        state.firePatches.splice(i, 1);
+      }
+    }
+
+    // 2. Update chefs (movement, buffs, obstacles, stove hazards, swing start)
     for (const chef of state.chefs) {
       if (chef.hitFlash > 0) chef.hitFlash = Math.max(0, chef.hitFlash - safeDt);
+      if (chef.streakTimer > 0) {
+        chef.streakTimer = Math.max(0, chef.streakTimer - safeDt);
+        if (chef.streakTimer === 0) chef.streakCount = 0;
+      }
 
       if (!chef.alive) {
         chef.respawnTimer -= safeDt;
@@ -306,6 +507,7 @@ export function createSimulation({ seed = Date.now(), players = [] } = {}) {
           chef.swingBuffer = 0;
           chef.kbVx = 0;
           chef.kbVy = 0;
+          clearChefBuffs(chef);
           events.push({
             type: SIM_EVENT.RESPAWN,
             chefId: chef.id,
@@ -316,21 +518,40 @@ export function createSimulation({ seed = Date.now(), players = [] } = {}) {
         continue;
       }
 
-      if (chef.spawnProtect > 0) {
-        chef.spawnProtect = Math.max(0, chef.spawnProtect - safeDt);
+      if (chef.spawnProtect > 0) chef.spawnProtect = Math.max(0, chef.spawnProtect - safeDt);
+      if (chef.swingCooldown > 0) chef.swingCooldown = Math.max(0, chef.swingCooldown - safeDt);
+      if (chef.speedTimer > 0) chef.speedTimer = Math.max(0, chef.speedTimer - safeDt);
+      if (chef.magnetTimer > 0) chef.magnetTimer = Math.max(0, chef.magnetTimer - safeDt);
+      if (chef.giantPanTimer > 0) chef.giantPanTimer = Math.max(0, chef.giantPanTimer - safeDt);
+      if (chef.freezeTimer > 0) chef.freezeTimer = Math.max(0, chef.freezeTimer - safeDt);
+      if (chef.stoveCooldown > 0) chef.stoveCooldown = Math.max(0, chef.stoveCooldown - safeDt);
+      if (chef.fireHitCooldown > 0) chef.fireHitCooldown = Math.max(0, chef.fireHitCooldown - safeDt);
+
+      // Fire trail spawning
+      if (chef.fireTimer > 0) {
+        chef.fireTimer = Math.max(0, chef.fireTimer - safeDt);
+        chef.fireDropTimer -= safeDt;
+        if (chef.fireDropTimer <= 0) {
+          chef.fireDropTimer = CONFIG.POWERUPS.FIRE_PATCH_INTERVAL;
+          state.firePatches.push({
+            id: state.nextFirePatchId++,
+            ownerId: chef.id,
+            x: chef.x - Math.cos(chef.angle) * 20,
+            y: chef.y - Math.sin(chef.angle) * 20,
+            radius: CONFIG.POWERUPS.FIRE_PATCH_RADIUS,
+            life: CONFIG.POWERUPS.FIRE_PATCH_LIFETIME,
+            maxLife: CONFIG.POWERUPS.FIRE_PATCH_LIFETIME,
+          });
+        }
       }
-      if (chef.swingCooldown > 0) {
-        chef.swingCooldown = Math.max(0, chef.swingCooldown - safeDt);
-      }
+
+      chef.inPot = isInPot(chef.x, chef.y, state.obstacles);
 
       const input = inputs[chef.id] || { mx: 0, my: 0, angle: chef.angle, swing: false };
-
-      // Smooth facing angle
       if (Number.isFinite(input.angle)) {
         chef.angle = moveAngleToward(chef.angle, input.angle, CONFIG.CHEF_TURN_RATE * safeDt);
       }
 
-      // Normalize move vector up to length 1
       let mx = Number.isFinite(input.mx) ? input.mx : 0;
       let my = Number.isFinite(input.my) ? input.my : 0;
       const mag = Math.hypot(mx, my);
@@ -339,7 +560,7 @@ export function createSimulation({ seed = Date.now(), players = [] } = {}) {
         my /= mag;
       }
 
-      const speed = getChefSpeed(chef);
+      const speed = getChefSpeed(chef, chef.inPot);
       chef.vx = mx * speed;
       chef.vy = my * speed;
       chef.moving = mag > 0.05;
@@ -347,7 +568,6 @@ export function createSimulation({ seed = Date.now(), players = [] } = {}) {
         chef.walkPhase += safeDt * CONFIG.WALK_BOB_FREQ * clamp(mag, 0.4, 1);
       }
 
-      // Input buffering for responsive swinging
       if (input.swing) {
         chef.swingBuffer = CONFIG.INPUT_BUFFER_TIME;
       } else if (chef.swingBuffer > 0) {
@@ -358,7 +578,6 @@ export function createSimulation({ seed = Date.now(), players = [] } = {}) {
         triggerSwing(chef, events);
       }
 
-      // Apply movement + knockback decay
       chef.x += (chef.vx + chef.kbVx) * safeDt;
       chef.y += (chef.vy + chef.kbVy) * safeDt;
 
@@ -372,7 +591,53 @@ export function createSimulation({ seed = Date.now(), players = [] } = {}) {
 
       clampToArena(chef, CONFIG.CHEF_RADIUS);
 
-      // Advance active swing timer
+      // Solid obstacles + stove contact bounce/damage
+      const hazardsHit = resolveObstacleCollisions(chef, CONFIG.CHEF_RADIUS, state.obstacles);
+      if (hazardsHit.length > 0 && chef.stoveCooldown <= 0 && chef.spawnProtect <= 0) {
+        const h = hazardsHit[0];
+        chef.stoveCooldown = CONFIG.OBSTACLES.STOVE_TICK_INTERVAL;
+        chef.hp -= CONFIG.OBSTACLES.STOVE_DAMAGE;
+        chef.hitFlash = CONFIG.HIT_FLASH_TIME;
+        chef.kbVx += h.nx * CONFIG.OBSTACLES.STOVE_KNOCKBACK;
+        chef.kbVy += h.ny * CONFIG.OBSTACLES.STOVE_KNOCKBACK;
+        events.push({
+          type: SIM_EVENT.STOVE_HIT,
+          chefId: chef.id,
+          damage: CONFIG.OBSTACLES.STOVE_DAMAGE,
+          x: chef.x,
+          y: chef.y,
+        });
+        if (chef.hp <= 0) {
+          handleDefeat(chef, null, events);
+          continue;
+        }
+      }
+
+      // Enemy fire patch damage ticks
+      if (chef.fireHitCooldown <= 0 && chef.spawnProtect <= 0) {
+        for (const fp of state.firePatches) {
+          if (fp.ownerId === chef.id) continue;
+          if (circlesOverlap(chef.x, chef.y, CONFIG.CHEF_RADIUS * 0.75, fp.x, fp.y, fp.radius)) {
+            chef.fireHitCooldown = CONFIG.POWERUPS.FIRE_TICK_INTERVAL;
+            chef.hp -= CONFIG.POWERUPS.FIRE_TICK_DAMAGE;
+            chef.hitFlash = CONFIG.HIT_FLASH_TIME * 0.8;
+            const owner = state.chefs.find((c) => c.id === fp.ownerId) || null;
+            events.push({
+              type: SIM_EVENT.FIRE_TICK,
+              chefId: chef.id,
+              ownerId: fp.ownerId,
+              damage: CONFIG.POWERUPS.FIRE_TICK_DAMAGE,
+              x: chef.x,
+              y: chef.y,
+            });
+            if (chef.hp <= 0) {
+              handleDefeat(chef, owner, events);
+            }
+            break;
+          }
+        }
+      }
+
       if (chef.swingActive) {
         chef.swingTimer += safeDt;
         if (chef.swingTimer >= CONFIG.SWING_DURATION) {
@@ -383,7 +648,7 @@ export function createSimulation({ seed = Date.now(), players = [] } = {}) {
       }
     }
 
-    // 2. Soft chef-to-chef separation so chefs don't stack identically
+    // 3. Soft chef-to-chef separation (re-resolve walls/obstacles cleanly)
     const minSep = CONFIG.CHEF_RADIUS * 2;
     const minSepSq = minSep * minSep;
     for (let i = 0; i < state.chefs.length; i++) {
@@ -406,11 +671,13 @@ export function createSimulation({ seed = Date.now(), players = [] } = {}) {
           b.y += ny * overlap;
           clampToArena(a, CONFIG.CHEF_RADIUS);
           clampToArena(b, CONFIG.CHEF_RADIUS);
+          resolveObstacleCollisions(a, CONFIG.CHEF_RADIUS, state.obstacles);
+          resolveObstacleCollisions(b, CONFIG.CHEF_RADIUS, state.obstacles);
         }
       }
     }
 
-    // 3. Pan combat hits (active arc derived straight from pan.svg geometry)
+    // 4. Pan combat hits (shield blocks 1 pan swing hit!)
     for (const attacker of state.chefs) {
       if (!attacker.alive || !attacker.swingActive) continue;
       const t = attacker.swingTimer / CONFIG.SWING_DURATION;
@@ -425,13 +692,29 @@ export function createSimulation({ seed = Date.now(), players = [] } = {}) {
 
         if (circlesOverlap(pose.headX, pose.headY, pose.headRadius, victim.x, victim.y, CONFIG.CHEF_RADIUS)) {
           attacker.hitIds.add(victim.id);
-          victim.hp -= CONFIG.SWING_DAMAGE;
-          victim.hitFlash = CONFIG.HIT_FLASH_TIME;
 
-          // Knockback away from attacker
           const dx = victim.x - attacker.x;
           const dy = victim.y - attacker.y;
           const d = Math.hypot(dx, dy) || 1;
+          const hitX = (pose.headX + victim.x) * 0.5;
+          const hitY = (pose.headY + victim.y) * 0.5;
+
+          if (victim.hasShield) {
+            victim.hasShield = false;
+            victim.kbVx += (dx / d) * CONFIG.KNOCKBACK_SPEED * 0.65;
+            victim.kbVy += (dy / d) * CONFIG.KNOCKBACK_SPEED * 0.65;
+            events.push({
+              type: SIM_EVENT.SHIELD_BLOCKED,
+              attackerId: attacker.id,
+              victimId: victim.id,
+              x: hitX,
+              y: hitY,
+            });
+            continue;
+          }
+
+          victim.hp -= CONFIG.SWING_DAMAGE;
+          victim.hitFlash = CONFIG.HIT_FLASH_TIME;
           victim.kbVx += (dx / d) * CONFIG.KNOCKBACK_SPEED;
           victim.kbVy += (dy / d) * CONFIG.KNOCKBACK_SPEED;
 
@@ -440,8 +723,8 @@ export function createSimulation({ seed = Date.now(), players = [] } = {}) {
             attackerId: attacker.id,
             victimId: victim.id,
             damage: CONFIG.SWING_DAMAGE,
-            x: (pose.headX + victim.x) * 0.5,
-            y: (pose.headY + victim.y) * 0.5,
+            x: hitX,
+            y: hitY,
           });
 
           if (victim.hp <= 0) {
@@ -451,12 +734,33 @@ export function createSimulation({ seed = Date.now(), players = [] } = {}) {
       }
     }
 
-    // 4. Update ingredients & handle pickups
+    // 5. Magnet pull + ingredient physics & pickups
+    const magRSq = CONFIG.POWERUPS.MAGNET_RADIUS * CONFIG.POWERUPS.MAGNET_RADIUS;
     for (let i = state.ingredients.length - 1; i >= 0; i--) {
       const ing = state.ingredients[i];
-      if (ing.pickupDelay > 0) {
-        ing.pickupDelay = Math.max(0, ing.pickupDelay - safeDt);
+      if (ing.pickupDelay > 0) ing.pickupDelay = Math.max(0, ing.pickupDelay - safeDt);
+
+      // Magnet pulls ready ingredients toward nearest magnetized chef
+      if (ing.pickupDelay <= 0) {
+        let bestMagChef = null;
+        let bestMagDSq = magRSq;
+        for (const chef of state.chefs) {
+          if (!chef.alive || chef.magnetTimer <= 0) continue;
+          const d = distSq(chef.x, chef.y, ing.x, ing.y);
+          if (d < bestMagDSq) {
+            bestMagDSq = d;
+            bestMagChef = chef;
+          }
+        }
+        if (bestMagChef) {
+          const dx = bestMagChef.x - ing.x;
+          const dy = bestMagChef.y - ing.y;
+          const d = Math.hypot(dx, dy) || 1;
+          ing.x += (dx / d) * CONFIG.POWERUPS.MAGNET_PULL_SPEED * safeDt;
+          ing.y += (dy / d) * CONFIG.POWERUPS.MAGNET_PULL_SPEED * safeDt;
+        }
       }
+
       if (ing.vx !== 0 || ing.vy !== 0) {
         ing.x += ing.vx * safeDt;
         ing.y += ing.vy * safeDt;
@@ -468,6 +772,7 @@ export function createSimulation({ seed = Date.now(), players = [] } = {}) {
           ing.vy = 0;
         }
         clampToArena(ing, CONFIG.INGREDIENT_RADIUS);
+        resolveObstacleCollisions(ing, CONFIG.INGREDIENT_RADIUS, state.obstacles);
       }
 
       if (ing.pickupDelay > 0) continue;
@@ -482,7 +787,8 @@ export function createSimulation({ seed = Date.now(), players = [] } = {}) {
       }
 
       if (pickedBy) {
-        pickedBy.score += CONFIG.INGREDIENT_PICKUP_BONUS;
+        const pts = ing.isGolden ? CONFIG.GOLDEN_INGREDIENT_SCORE : CONFIG.INGREDIENT_PICKUP_BONUS;
+        pickedBy.score += pts;
         pickedBy.ingredientsCount += 1;
         pickedBy.panScale = clamp(
           CONFIG.PAN_MIN_SCALE + pickedBy.ingredientsCount * CONFIG.INGREDIENT_PAN_GROWTH,
@@ -494,22 +800,52 @@ export function createSimulation({ seed = Date.now(), players = [] } = {}) {
           type: SIM_EVENT.INGREDIENT_COLLECTED,
           chefId: pickedBy.id,
           ingredientType: ing.type,
+          isGolden: ing.isGolden,
+          points: pts,
           x: ing.x,
           y: ing.y,
         });
       }
     }
 
-    // 5. Maintain arena ingredient density
-    if (state.ingredients.length < CONFIG.TARGET_INGREDIENTS) {
-      state.spawnTimer += safeDt;
-      if (state.spawnTimer >= CONFIG.INGREDIENT_SPAWN_INTERVAL) {
-        state.spawnTimer = 0;
+    // 6. Power-up pickups
+    for (let i = state.powerups.length - 1; i >= 0; i--) {
+      const pu = state.powerups[i];
+      let pickedBy = null;
+      for (const chef of state.chefs) {
+        if (!chef.alive) continue;
+        if (circlesOverlap(chef.x, chef.y, CONFIG.CHEF_RADIUS + 4, pu.x, pu.y, CONFIG.POWERUPS.RADIUS)) {
+          pickedBy = chef;
+          break;
+        }
+      }
+      if (pickedBy) {
+        state.powerups.splice(i, 1);
+        applyPowerup(pickedBy, pu.type, events);
+      }
+    }
+
+    // 7. Maintain ingredient & power-up spawn density
+    const targetIng = state.rushActive ? CONFIG.RUSH_TARGET_INGREDIENTS : CONFIG.TARGET_INGREDIENTS;
+    const ingInterval = state.rushActive ? CONFIG.RUSH_INGREDIENT_SPAWN_INTERVAL : CONFIG.INGREDIENT_SPAWN_INTERVAL;
+    if (state.ingredients.length < targetIng) {
+      state.ingredientSpawnTimer += safeDt;
+      if (state.ingredientSpawnTimer >= ingInterval) {
+        state.ingredientSpawnTimer = 0;
         spawnRandomIngredient();
       }
     }
 
-    // 6. Round end check
+    const puInterval = state.rushActive ? CONFIG.POWERUPS.RUSH_SPAWN_INTERVAL : CONFIG.POWERUPS.SPAWN_INTERVAL;
+    if (state.powerups.length < CONFIG.POWERUPS.MAX_ACTIVE) {
+      state.powerupSpawnTimer += safeDt;
+      if (state.powerupSpawnTimer >= puInterval) {
+        state.powerupSpawnTimer = 0;
+        spawnRandomPowerup();
+      }
+    }
+
+    // 8. Round end
     if (state.timeRemaining <= 0) {
       state.phase = MATCH_PHASE.ROUND_OVER;
       const ranking = getLeaderboard();
@@ -531,7 +867,6 @@ export function createSimulation({ seed = Date.now(), players = [] } = {}) {
     return events;
   }
 
-  // Initialize first round immediately
   resetRound([], false);
 
   return {
@@ -541,5 +876,10 @@ export function createSimulation({ seed = Date.now(), players = [] } = {}) {
     startNewRound,
     getLeaderboard,
     getChefById: (id) => state.chefs.find((c) => c.id === id) || null,
+    spawnPowerupAt: (type, x, y) => {
+      const pu = { id: state.nextPowerupId++, type, x, y, bobOffset: 0 };
+      state.powerups.push(pu);
+      return pu;
+    },
   };
 }

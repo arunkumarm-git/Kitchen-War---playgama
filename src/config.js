@@ -1,7 +1,7 @@
 // Single source of truth for all tunable Kitchen War numbers.
 export const CONFIG = {
   GAME_TITLE: 'Kitchen War',
-  GAME_VERSION: '0.1.0',
+  GAME_VERSION: '0.2.0',
 
   // World
   ARENA_WIDTH: 3000,
@@ -16,7 +16,12 @@ export const CONFIG = {
   MAX_FRAME_DT: 0.05,
   MAX_CHEFS: 8,
   MATCH_DURATION: 180, // seconds (3 minutes)
-  ROUND_OVER_AUTO_RESET: 0, // 0 = wait for Play Again click in M1
+  COUNTDOWN_SECONDS: 3,
+  COUNTDOWN_BEAT_DURATION: 0.72, // crisp 3-2-1-GO pacing
+  FINAL_RUSH_TIME: 60, // last 60s escalation (Playgama 3.1.2)
+  GOLDEN_INGREDIENT_CHANCE: 0.25, // during Final Rush
+  GOLDEN_INGREDIENT_SCORE: 2,
+  STREAK_WINDOW: 8.0, // seconds between kills to chain streak callouts
 
   // Chef stats
   CHEF_SVG_SIZE: 256,
@@ -28,7 +33,7 @@ export const CONFIG = {
   RESPAWN_TIME: 3.0, // seconds
   SPAWN_PROTECT_TIME: 2.0, // seconds
   SPAWN_MARGIN: 140,
-  SPAWN_CANDIDATES: 12,
+  SPAWN_CANDIDATES: 18,
   CHEF_TURN_RATE: 18, // rad/s smoothing for facing angle
 
   // Pan geometry from assets/pan.svg (360x256, pivot at 16,128, head circle at 246,128 r=104)
@@ -41,7 +46,6 @@ export const CONFIG = {
     HEAD_CENTER_Y: 128,
     HEAD_RADIUS: 104,
   },
-  // Chef right-hand offset relative to chef center (128,128) in chef SVG units
   PAN_HAND_OFFSET_X: 26,
   PAN_HAND_OFFSET_Y: 80,
   PAN_BASE_SCALE: 0.26,
@@ -57,9 +61,8 @@ export const CONFIG = {
   SWING_END_ANGLE: -1.15, // rad (across chef front to left side)
   SWING_ACTIVE_START: 0.12, // normalized [0..1] when hitbox turns live
   SWING_ACTIVE_END: 0.92,
-  SWING_LUNGE_SPEED: 140, // small forward lunge impulse on swing start
-  SWING_LUNGE_DECAY: 8.5,
-  INPUT_BUFFER_TIME: 0.12, // buffer click/Space slightly before cooldown ends
+  SWING_LUNGE_SPEED: 140,
+  INPUT_BUFFER_TIME: 0.12,
   KNOCKBACK_SPEED: 340,
   KNOCKBACK_DECAY: 7.5,
   HIT_FLASH_TIME: 0.14,
@@ -67,22 +70,69 @@ export const CONFIG = {
   DROP_FRACTION: 0.5, // loser drops half their ingredients
   DROP_SCATTER_MIN: 40,
   DROP_SCATTER_MAX: 105,
-  DROP_PICKUP_DELAY: 0.35, // seconds before dropped ingredients can be grabbed
+  DROP_PICKUP_DELAY: 0.35,
 
   // Ingredients
   INGREDIENT_RADIUS: 22,
   INGREDIENT_DISPLAY_SIZE: 48,
-  INGREDIENT_PICKUP_BONUS: 1, // +1 score
-  INGREDIENT_PAN_GROWTH: 0.03, // +3% pan scale per ingredient
-  TARGET_INGREDIENTS: 68,
-  MAX_INGREDIENTS: 120,
+  INGREDIENT_PICKUP_BONUS: 1,
+  INGREDIENT_PAN_GROWTH: 0.03,
+  TARGET_INGREDIENTS: 72,
+  RUSH_TARGET_INGREDIENTS: 92,
+  MAX_INGREDIENTS: 135,
   INGREDIENT_SPAWN_INTERVAL: 0.65,
+  RUSH_INGREDIENT_SPAWN_INTERVAL: 0.42,
   INGREDIENT_SPAWN_MARGIN: 120,
-  INGREDIENT_DESPAWN_DROPPED: 0, // 0 = persist until collected
+
+  // Obstacles (ratios verified directly from assets/obstacle_*.svg 256x256 viewBox)
+  OBSTACLES: {
+    TABLE_W_RATIO: 228 / 256,
+    TABLE_H_RATIO: 160 / 256,
+    CRATE_RATIO: 196 / 256,
+    STOVE_RATIO: 224 / 256,
+    POT_RADIUS_RATIO: 96 / 256,
+    STOVE_DAMAGE: 12,
+    STOVE_TICK_INTERVAL: 0.5,
+    STOVE_KNOCKBACK: 280,
+    POT_SPEED_MULTIPLIER: 0.55, // -45% slow inside simmering pot
+    SPAWN_CLEARANCE: 36,
+  },
+
+  // Power-ups (from GAME_PLAN.md)
+  POWERUPS: {
+    RADIUS: 26,
+    DISPLAY_SIZE: 54,
+    MAX_ACTIVE: 8,
+    SPAWN_INTERVAL: 6.5,
+    RUSH_SPAWN_INTERVAL: 4.2,
+    INITIAL_COUNT: 5,
+    SPEED_MULT: 1.4, // +40%
+    SPEED_DURATION: 5.0,
+    MAGNET_RADIUS: 260,
+    MAGNET_PULL_SPEED: 430,
+    MAGNET_DURATION: 8.0,
+    GIANT_PAN_MULT: 1.5, // +50%
+    GIANT_PAN_MAX_EFFECTIVE: 3.1,
+    GIANT_PAN_DURATION: 6.0,
+    FIRE_DURATION: 6.0,
+    FIRE_PATCH_INTERVAL: 0.42,
+    FIRE_PATCH_RADIUS: 52,
+    FIRE_PATCH_LIFETIME: 3.2,
+    FIRE_TICK_DAMAGE: 10,
+    FIRE_TICK_INTERVAL: 0.45,
+    FREEZE_WAVE_RADIUS: 350,
+    FREEZE_SLOW_MULT: 0.5,
+    FREEZE_DURATION: 3.0,
+    HEALTH_AMOUNT: 40,
+  },
 
   // Input / Controls
-  MOUSE_DEADZONE: 18, // px around chef where mouse movement stops
-  MOUSE_FULL_SPEED_DIST: 110, // px from chef to reach full move speed
+  MOUSE_DEADZONE: 18,
+  MOUSE_FULL_SPEED_DIST: 110,
+  TOUCH_JOYSTICK_RADIUS: 68,
+  TOUCH_KNOB_MAX_DIST: 44,
+  TOUCH_SWING_RADIUS: 52,
+  TOUCH_AUTOAIM_EXTRA_RANGE: 190,
 
   // Camera & Viewport
   CAMERA_LERP: 0.14,
@@ -92,17 +142,31 @@ export const CONFIG = {
   BASE_VIEW_HEIGHT: 720,
   MAX_DESKTOP_ASPECT: 2.0,
 
+  // Juice & Effects
+  MAX_SPLATS: 40,
+  SPLAT_LIFETIME_MS: 10000,
+  HITSTOP_HIT_SEC: 0.025,
+  HITSTOP_DEFEAT_SEC: 0.045,
+  SHAKE_HIT_INTENSITY: 0.0045,
+  SHAKE_HIT_MS: 110,
+  SHAKE_DEFEAT_INTENSITY: 0.009,
+  SHAKE_DEFEAT_MS: 200,
+  MINIMAP_SIZE_DESKTOP: 116,
+  MINIMAP_SIZE_MOBILE: 90,
+
   // Bots
-  BOT_REACTION_MIN: 0.2, // seconds
+  BOT_REACTION_MIN: 0.2,
   BOT_REACTION_MAX: 0.5,
-  BOT_AIM_ERROR_RAD: 0.26, // ~15 deg error so new players beat them
+  BOT_AIM_ERROR_RAD: 0.26,
   BOT_FLEE_HP: 35,
   BOT_SWING_RANGE_MARGIN: 24,
   BOT_CHASE_MAX_DIST: 560,
+  BOT_RUSH_CHASE_MAX_DIST: 680,
+  BOT_POWERUP_SEEK_DIST: 460,
   BOT_FLEE_DIST: 480,
   BOT_WANDER_INTERVAL_MIN: 1.8,
   BOT_WANDER_INTERVAL_MAX: 3.6,
-  BOT_SWING_CHANCE: 0.78, // occasional hesitation
+  BOT_SWING_CHANCE: 0.78,
   BOT_NAMES: [
     'Chef Nori',
     'Chef Pasta',
@@ -114,7 +178,7 @@ export const CONFIG = {
     'Chef Chili',
   ],
 
-  // Visual / animation tuning (M1)
+  // Visual / animation tuning
   WALK_BOB_FREQ: 13,
   WALK_BOB_AMP: 0.06,
   CHEF_DEPTH: 20,
@@ -122,20 +186,27 @@ export const CONFIG = {
   SHADOW_ALPHA: 0.2,
   RING_COLOR: 0xffe066,
   SHIELD_RING_COLOR: 0x7ad3f0,
+  MAGNET_RING_COLOR: 0xba68c8,
+  FREEZE_TINT_COLOR: 0x7ad3f0,
+  RUSH_GOLD_COLOR: 0xffd54f,
   HUD_BG_COLOR: '#3a2430',
 
   // Storage keys (Playgama Bridge storage only — never localStorage)
   STORAGE_KEYS: {
     MUSIC_ENABLED: 'music_enabled',
     SFX_ENABLED: 'sfx_enabled',
+    BEST_SCORE: 'best_score',
+    TOTAL_WINS: 'total_wins',
+    MATCHES_PLAYED: 'matches_played',
+    PREFERRED_CUISINE: 'preferred_cuisine',
   },
 
   // Audio settings (matching AUDIO.md)
   AUDIO: {
-    NEARBY_FULL_DIST: 300, // px: full volume within 300 px of local chef
-    NEARBY_MAX_DIST: 900, // px: fades to silent at 900 px
-    MAX_CONCURRENT_PER_KEY: 3, // max simultaneous plays of the same sound
-    MIN_INTERVAL_MS: 50, // min ms gap between plays of the same sound
+    NEARBY_FULL_DIST: 300,
+    NEARBY_MAX_DIST: 900,
+    MAX_CONCURRENT_PER_KEY: 3,
+    MIN_INTERVAL_MS: 50,
     PITCH_MIN: 0.95,
     PITCH_MAX: 1.05,
     MUSIC_KEY: 'music_loop',
@@ -190,7 +261,7 @@ export const CONFIG = {
     },
     POWERUP_SOUNDS: {
       speed: 'speed',
-      magnet: 'magnet', // magnet plays `magnet` only, not `powerup`
+      magnet: 'magnet', // magnet plays `magnet` only, never `powerup`
       giant_pan: 'giant_pan',
       fire: 'fire',
       freeze: 'freeze',

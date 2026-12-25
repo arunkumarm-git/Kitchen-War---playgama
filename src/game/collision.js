@@ -35,16 +35,27 @@ export function clampToArena(entity, radius) {
 }
 
 /**
+ * Effective visual + hitbox pan scale including active Giant Pan buff.
+ */
+export function getEffectivePanScale(chef) {
+  if (chef.giantPanTimer > 0) {
+    return Math.min(
+      CONFIG.POWERUPS.GIANT_PAN_MAX_EFFECTIVE,
+      chef.panScale * CONFIG.POWERUPS.GIANT_PAN_MULT
+    );
+  }
+  return chef.panScale;
+}
+
+/**
  * Exact world-space pan angle during idle or swing animation.
- * Positive angle rotates clockwise (+Y down), matching right-hand swing sweep.
  */
 export function getPanAngle(chef) {
   if (!chef.swingActive) {
     return normalizeAngle(chef.angle + CONFIG.PAN_IDLE_ANGLE_OFFSET);
   }
   const t = clamp(chef.swingTimer / CONFIG.SWING_DURATION, 0, 1);
-  // Smooth ease-out-in swing feel (quick whip across the front arc)
-  const eased = t < 0.15 ? t / 0.15 * 0.08 : 0.08 + ((t - 0.15) / 0.85) * 0.92;
+  const eased = t < 0.15 ? (t / 0.15) * 0.08 : 0.08 + ((t - 0.15) / 0.85) * 0.92;
   const offset =
     CONFIG.SWING_WINDUP_ANGLE +
     (CONFIG.SWING_END_ANGLE - CONFIG.SWING_WINDUP_ANGLE) * eased;
@@ -66,7 +77,8 @@ export function getPanWorldPose(chef) {
   const pivotY = chef.y + handLocalX * sinC + handLocalY * cosC;
 
   const panAngle = getPanAngle(chef);
-  const scale = CONFIG.PAN_BASE_SCALE * chef.panScale;
+  const effPanScale = getEffectivePanScale(chef);
+  const scale = CONFIG.PAN_BASE_SCALE * effPanScale;
   const centerDist = (CONFIG.PAN_SVG.HEAD_CENTER_X - CONFIG.PAN_SVG.PIVOT_X) * scale;
   const headRadius = CONFIG.PAN_SVG.HEAD_RADIUS * scale;
 
@@ -77,6 +89,7 @@ export function getPanWorldPose(chef) {
     pivotX,
     pivotY,
     panAngle,
+    effPanScale,
     scale,
     centerDist,
     headX,
@@ -86,22 +99,28 @@ export function getPanWorldPose(chef) {
 }
 
 /**
- * Approximate effective reach distance from chef center to pan tip, used by bot AI.
+ * Approximate effective reach distance from chef center to pan tip, used by bot AI & touch auto-aim.
  */
 export function getPanReach(chef) {
-  const scale = CONFIG.PAN_BASE_SCALE * chef.panScale;
+  const scale = CONFIG.PAN_BASE_SCALE * getEffectivePanScale(chef);
   const len = (CONFIG.PAN_SVG.HEAD_CENTER_X - CONFIG.PAN_SVG.PIVOT_X + CONFIG.PAN_SVG.HEAD_RADIUS) * scale;
   const chefToWorld = CONFIG.CHEF_DISPLAY_SIZE / CONFIG.CHEF_SVG_SIZE;
   return len + CONFIG.PAN_HAND_OFFSET_X * chefToWorld;
 }
 
 /**
- * Chef move speed factoring in pan growth penalty (up to -25% at 250% scale).
+ * Chef move speed factoring in pan growth penalty, speed boost, freeze slow, and simmering pot slow.
  */
-export function getChefSpeed(chef) {
+export function getChefSpeed(chef, inPot = false) {
   const ratio =
     (chef.panScale - CONFIG.PAN_MIN_SCALE) /
     (CONFIG.PAN_MAX_SCALE - CONFIG.PAN_MIN_SCALE);
   const penalty = clamp(ratio, 0, 1) * CONFIG.MAX_SPEED_PENALTY;
-  return CONFIG.BASE_SPEED * (1 - penalty);
+  let speed = CONFIG.BASE_SPEED * (1 - penalty);
+
+  if (chef.speedTimer > 0) speed *= CONFIG.POWERUPS.SPEED_MULT;
+  if (chef.freezeTimer > 0) speed *= CONFIG.POWERUPS.FREEZE_SLOW_MULT;
+  if (inPot) speed *= CONFIG.OBSTACLES.POT_SPEED_MULTIPLIER;
+
+  return speed;
 }

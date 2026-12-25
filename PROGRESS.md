@@ -16,7 +16,8 @@
 - [ ] Live browser smoke test & console-error check pending (Chrome remote debugging was not enabled in this session).
 
 ## Milestone 2 — Juice, UI, Power-ups, Obstacles, Audio & Touch
-- [ ] Waiting for OK after Milestone 1 test. (Audio needs real CC0/self-made `.mp3`/`.ogg` files per Playgama 3.3.2.)
+- [x] Pure obstacles (`src/game/map.js`: 22 symmetric props from SVG geometry), all 7 power-ups, countdown `3-2-1-GO!`, Final Rush (last 60 s golden ingredients), streaks, bot `POWERUP` state & hazard avoidance. Passed all invariants + 185 s 8-bot simulation.
+- [ ] BootScene remaining SVGs, MenuScene live battle + cuisine picker, GameScene juice & `AUDIO.md` cues, UIScene HUD/minimap/crown arrow/onboarding/podium/touch controls.
 
 ## Milestone 3 — Multiplayer via Playgama Bridge
 - [ ] Pending Milestone 2 & `saas.publicToken`.

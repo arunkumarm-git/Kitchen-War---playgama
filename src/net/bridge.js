@@ -110,3 +110,37 @@ export function subscribePlatformEvents({ onPauseChange, onAudioChange, onAdStat
 export function isBridgeInitialized() {
   return initialized;
 }
+
+export function getDeviceType() {
+  const bridge = getRawBridge();
+  if (initialized && bridge?.device?.type) {
+    return bridge.device.type;
+  }
+  return 'desktop';
+}
+
+export function isTouchDevice() {
+  const t = getDeviceType();
+  return t === 'mobile' || t === 'tablet';
+}
+
+export function getSafeArea() {
+  const bridge = getRawBridge();
+  if (initialized && bridge?.device?.safeArea) {
+    const { top = 0, bottom = 0, left = 0, right = 0 } = bridge.device.safeArea;
+    return { top, bottom, left, right };
+  }
+  return { top: 0, bottom: 0, left: 0, right: 0 };
+}
+
+export function subscribeDeviceEvents({ onOrientationChange, onScreenSizeChange } = {}) {
+  if (!initialized) return;
+  const bridge = getRawBridge();
+  if (!bridge?.device || !bridge.EVENT_NAME) return;
+  if (onOrientationChange && bridge.EVENT_NAME.ORIENTATION_STATE_CHANGED) {
+    bridge.device.on(bridge.EVENT_NAME.ORIENTATION_STATE_CHANGED, onOrientationChange);
+  }
+  if (onScreenSizeChange && bridge.EVENT_NAME.SCREEN_SIZE_CHANGED) {
+    bridge.device.on(bridge.EVENT_NAME.SCREEN_SIZE_CHANGED, onScreenSizeChange);
+  }
+}
