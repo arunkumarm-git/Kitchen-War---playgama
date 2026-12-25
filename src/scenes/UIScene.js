@@ -1,7 +1,17 @@
 import Phaser from 'phaser';
 import { CONFIG } from '../config.js';
 import { MATCH_PHASE } from '../game/constants.js';
-import { getSafeArea, isTouchDevice } from '../net/bridge.js';
+import {
+  copyToClipboard,
+  getMultiplayer,
+  getSafeArea,
+  isInviteSupported,
+  isRewardedSupported,
+  isTouchDevice,
+  showInterstitial,
+  showRewarded,
+} from '../net/bridge.js';
+import { t } from '../i18n.js';
 import { computeHudLayout } from './layout.js';
 
 const FONT = 'Trebuchet MS, Segoe UI, system-ui, sans-serif';
@@ -40,6 +50,9 @@ export class UIScene extends Phaser.Scene {
     this.onboardingDismissed = false;
     this.pendingChest = null;
     this.chestOpened = false;
+    this.chestDoubled = false;
+    this.nextRoundShield = false;
+    this.rewardedBusy = false;
   }
 
   init(data) {
@@ -141,7 +154,7 @@ export class UIScene extends Phaser.Scene {
       if (next) this.audio.play('button');
       this.refreshPills();
     });
-    this.menuBtn = this.createPill('MENU', 60, () => {
+    this.menuBtn = this.createPill(t('menu'), 60, () => {
       if (this.audio) {
         this.audio.unlock();
         this.audio.play('button');
@@ -149,6 +162,37 @@ export class UIScene extends Phaser.Scene {
       this.gameScene.returnToMenu();
     });
     this.refreshPills();
+
+    // Compact live multiplayer status badge (only visible when session.mode === 'online')
+    this.onlineBadge = this.add.container(0, 0).setVisible(false);
+    this.onlineBadgeBg = this.add.graphics();
+    this.onlineSeatText = this.add
+      .text(0, -8, '', { fontFamily: FONT, fontSize: '11px', fontStyle: 'bold', color: '#86efac', stroke: '#3a2430', strokeThickness: 3 })
+      .setOrigin(0.5);
+    this.onlineRoomBtn = this.add.container(0, 10);
+    this.onlineRoomBg = this.add.graphics();
+    this.onlineRoomText = this.add
+      .text(0, 0, '', { fontFamily: FONT, fontSize: '10px', fontStyle: 'bold', color: '#fff8ec' })
+      .setOrigin(0.5);
+    const onlineHit = this.add.rectangle(0, 0, 152, 22, 0x000000, 0).setInteractive({ useHandCursor: true });
+    onlineHit.on('pointerdown', async (p, lx, ly, ev) => {
+      ev.stopPropagation();
+      const s = this.gameScene?.session;
+      if (!s || s.mode !== 'online' || !s.roomId) return;
+      if (isInviteSupported()) {
+        try {
+          await getMultiplayer()?.inviteToRoom?.({ text: `Join my Kitchen War match! Code: ${s.roomId}` });
+        } catch {}
+      } else {
+        const ok = await copyToClipboard(s.roomId);
+        if (ok) {
+          this.onlineRoomText.setText(t('copied'));
+          this.time.delayedCall(1200, () => this.refreshOnlineBadge());
+        }
+      }
+    });
+    this.onlineRoomBtn.add([this.onlineRoomBg, this.onlineRoomText, onlineHit]);
+    this.onlineBadge.add([this.onlineBadgeBg, this.onlineSeatText, this.onlineRoomBtn]);
 
     this.buffContainer = this.add.container(0, 0);
     this.buffChips = [];
@@ -303,7 +347,7 @@ export class UIScene extends Phaser.Scene {
 
     const card = this.add.graphics();
     card.fillStyle(0xf3dfc0, 1).lineStyle(6, 0x3a2430, 1);
-    card.fillRoundedRect(-240, -214, 480, 428, 26).strokeRoundedRect(-240, -214, 480, 428, 26);
+    card.fillRoundedRect(-240, -214, 480, 444, 26).strokeRoundedRect(-240, -214, 480, 444, 26);
 
     const crown = this.add.image(0, -186, 'ui_crown').setScale(0.28);
     this.modalTitle = this.add
@@ -351,19 +395,19 @@ export class UIScene extends Phaser.Scene {
     this.modalXpFill = this.add.graphics();
 
     // Free Tap-to-Open Bonus Chest (variable-ratio, non-gambling)
-    this.chestBtn = this.add.container(0, 82);
+    this.chestBtn = this.add.container(0, 78);
     this.chestBg = this.add.graphics();
     this.chestLabel = this.add
-      .text(0, 0, 'TAP TO OPEN FREE BONUS CHEST', {
+      .text(0, 0, t('tap_open_chest'), {
         fontFamily: FONT,
-        fontSize: '13px',
+        fontSize: '12px',
         fontStyle: 'bold',
         color: '#fff8ec',
         stroke: '#3a2430',
         strokeThickness: 3,
       })
       .setOrigin(0.5);
-    const chestHit = this.add.rectangle(0, 0, 340, 38, 0x000000, 0).setInteractive({ useHandCursor: true });
+    const chestHit = this.add.rectangle(0, 0, 340, 34, 0x000000, 0).setInteractive({ useHandCursor: true });
     chestHit.on('pointerdown', (p, lx, ly, ev) => {
       ev.stopPropagation();
       this.openBonusChest();
@@ -372,20 +416,30 @@ export class UIScene extends Phaser.Scene {
 
     // Zeigarnik next-quest teaser + achievements
     this.modalQuestText = this.add
-      .text(0, 122, '', {
+      .text(0, 112, '', {
         fontFamily: FONT,
-        fontSize: '12px',
+        fontSize: '11px',
         fontStyle: 'bold',
         color: '#5d4037',
         align: 'center',
       })
       .setOrigin(0.5);
 
-    const playAgain = this.add.image(-96, 174, 'ui_button').setScale(0.46).setInteractive({ useHandCursor: true });
+    // Optional Rewarded Ad row (hidden automatically when !isRewardedSupported per Playgama 2.2.4)
+    this.adRow = this.add.container(0, 144).setVisible(false);
+    this.doubleChestBtn = this.makeModalChip(-106, 0, 200, 26, t('watch_ad_double_chest'), 0x3b6ea5, () => {
+      this.tryDoubleChestAd();
+    });
+    this.shieldAdBtn = this.makeModalChip(106, 0, 200, 26, t('watch_ad_shield'), 0x2e8b57, () => {
+      this.tryShieldAd();
+    });
+    this.adRow.add([this.doubleChestBtn.container, this.shieldAdBtn.container]);
+
+    const playAgain = this.add.image(-96, 184, 'ui_button').setScale(0.44).setInteractive({ useHandCursor: true });
     const playTxt = this.add
-      .text(-96, 171, 'Play Again', {
+      .text(-96, 181, t('play_again'), {
         fontFamily: FONT,
-        fontSize: '20px',
+        fontSize: '19px',
         fontStyle: 'bold',
         color: '#fff8ec',
         stroke: '#3a2430',
@@ -393,11 +447,11 @@ export class UIScene extends Phaser.Scene {
       })
       .setOrigin(0.5);
 
-    const menuBtn = this.add.image(98, 174, 'ui_button').setScale(0.42).setTint(0xc28a5c).setInteractive({ useHandCursor: true });
+    const menuBtn = this.add.image(98, 184, 'ui_button').setScale(0.4).setTint(0xc28a5c).setInteractive({ useHandCursor: true });
     const menuTxt = this.add
-      .text(98, 171, 'Menu', {
+      .text(98, 181, t('menu'), {
         fontFamily: FONT,
-        fontSize: '20px',
+        fontSize: '19px',
         fontStyle: 'bold',
         color: '#fff8ec',
         stroke: '#3a2430',
@@ -411,9 +465,13 @@ export class UIScene extends Phaser.Scene {
         this.audio.unlock();
         this.audio.play('button');
       }
+      // Natural round-end pause interstitial — NO custom timer (Bridge owns minimum delay)
+      showInterstitial('round_end');
+      const giveShield = this.nextRoundShield;
+      this.nextRoundShield = false;
       this.modalDim.setVisible(false);
       this.modal.setVisible(false);
-      this.gameScene.restartRound();
+      this.gameScene.restartRound(giveShield);
     });
     menuBtn.on('pointerdown', (p, lx, ly, ev) => {
       ev.stopPropagation();
@@ -421,6 +479,7 @@ export class UIScene extends Phaser.Scene {
         this.audio.unlock();
         this.audio.play('button');
       }
+      showInterstitial('round_end');
       this.gameScene.returnToMenu();
     });
 
@@ -435,11 +494,64 @@ export class UIScene extends Phaser.Scene {
       this.modalXpFill,
       this.chestBtn,
       this.modalQuestText,
+      this.adRow,
       playAgain,
       playTxt,
       menuBtn,
       menuTxt,
     ]);
+  }
+
+  makeModalChip(x, y, w, h, text, color, onClick) {
+    const container = this.add.container(x, y);
+    const bg = this.add.graphics();
+    bg.fillStyle(color, 1).lineStyle(2, 0x3a2430, 1);
+    bg.fillRoundedRect(-w * 0.5, -h * 0.5, w, h, 8).strokeRoundedRect(-w * 0.5, -h * 0.5, w, h, 8);
+    const label = this.add
+      .text(0, 0, text, {
+        fontFamily: FONT,
+        fontSize: '10px',
+        fontStyle: 'bold',
+        color: '#fff8ec',
+      })
+      .setOrigin(0.5);
+    const hit = this.add.rectangle(0, 0, w, h, 0x000000, 0).setInteractive({ useHandCursor: true });
+    hit.on('pointerdown', (p, lx, ly, ev) => {
+      ev.stopPropagation();
+      onClick();
+    });
+    container.add([bg, label, hit]);
+    return { container, bg, label, w, h };
+  }
+
+  async tryDoubleChestAd() {
+    if (this.rewardedBusy || !this.chestOpened || this.chestDoubled || !this.pendingChest) return;
+    this.rewardedBusy = true;
+    const earned = await showRewarded('double_chest');
+    this.rewardedBusy = false;
+    if (!earned) return; // strictly only grant on 'rewarded' state
+    this.chestDoubled = true;
+    const c = this.pendingChest;
+    this.profileService?.addRewardedBonus?.(c.coins, c.xp);
+    this.gameScene?.telemetry?.trackRewardedClaimed('double_chest');
+    if (this.audio) this.audio.play('powerup');
+    this.doubleChestBtn.label.setText(t('chest_doubled', { coins: c.coins, xp: c.xp }));
+    this.doubleChestBtn.bg.clear().fillStyle(0x5d4037, 0.85).lineStyle(2, 0x3a2430, 1);
+    this.doubleChestBtn.bg.fillRoundedRect(-100, -13, 200, 26, 8).strokeRoundedRect(-100, -13, 200, 26, 8);
+  }
+
+  async tryShieldAd() {
+    if (this.rewardedBusy || this.nextRoundShield) return;
+    this.rewardedBusy = true;
+    const earned = await showRewarded('spawn_shield');
+    this.rewardedBusy = false;
+    if (!earned) return; // strictly only grant on 'rewarded' state
+    this.nextRoundShield = true;
+    this.gameScene?.telemetry?.trackRewardedClaimed('spawn_shield');
+    if (this.audio) this.audio.play('shield');
+    this.shieldAdBtn.label.setText(t('shield_ready'));
+    this.shieldAdBtn.bg.clear().fillStyle(0x5d4037, 0.85).lineStyle(2, 0x3a2430, 1);
+    this.shieldAdBtn.bg.fillRoundedRect(-100, -13, 200, 26, 8).strokeRoundedRect(-100, -13, 200, 26, 8);
   }
 
   openBonusChest() {
@@ -451,13 +563,14 @@ export class UIScene extends Phaser.Scene {
     }
     const c = this.pendingChest;
     this.chestBg.clear().fillStyle(0x2e8b57, 1).lineStyle(3, 0x3a2430, 1);
-    this.chestBg.fillRoundedRect(-186, -19, 372, 38, 12).strokeRoundedRect(-186, -19, 372, 38, 12);
+    this.chestBg.fillRoundedRect(-186, -17, 372, 34, 11).strokeRoundedRect(-186, -17, 372, 34, 11);
     const bonusStr = c.cosmetic
       ? `CHEST: +${c.coins}C, +${c.xp}XP + ${c.cosmetic.name.toUpperCase()}!`
       : `CHEST: +${c.coins} COINS  •  +${c.xp} XP!`;
     this.chestLabel.setText(bonusStr);
     this.chestBtn.setScale(1.12);
     this.tweens.add({ targets: this.chestBtn, scale: 1, duration: 240, ease: 'Back.easeOut' });
+    this.doubleChestBtn.container.setVisible(isRewardedSupported() && !this.chestDoubled);
   }
 
   buildTouchControls() {
@@ -714,6 +827,14 @@ export class UIScene extends Phaser.Scene {
     this.sfxBtn.container.setPosition(L.sfxPill.x, L.sfxPill.y).setScale(L.sfxPill.scale);
     this.musicBtn.container.setPosition(L.musicPill.x, L.musicPill.y).setScale(L.musicPill.scale);
 
+    const isOnline = this.gameScene?.session?.mode === 'online';
+    if (this.onlineBadge) {
+      this.onlineBadge.setPosition(
+        L.narrow ? width * 0.5 : L.clock.x,
+        L.narrow ? L.bottom - (this.touchEnabled ? 18 : 22) : L.clock.y + 46
+      );
+    }
+
     this.countdownText.setPosition(width * 0.5, L.countdownY);
     this.bannerText.setFontSize(L.narrow ? '24px' : '36px').setPosition(width * 0.5, L.bannerY);
     this.respawnText.setFontSize(L.narrow ? '26px' : '34px').setPosition(width * 0.5, height * 0.5);
@@ -727,8 +848,9 @@ export class UIScene extends Phaser.Scene {
     this.minimapY = L.minimap.y;
 
     this.killFeedPos = L.killFeed;
+    const feedOffsetY = isOnline && !L.narrow ? 34 : 0;
     this.killFeedTexts.forEach((t, i) => {
-      t.setFontSize(L.narrow ? '11px' : '12px').setPosition(L.killFeed.x, L.killFeed.y + i * 17);
+      t.setFontSize(L.narrow ? '11px' : '12px').setPosition(L.killFeed.x, L.killFeed.y + feedOffsetY + i * 17);
     });
     this.achToast.setPosition(width * 0.5, this.achToast.visible ? Math.max(76, safe.top + 66) : -70);
 
@@ -769,7 +891,7 @@ export class UIScene extends Phaser.Scene {
   }
 
   showRushBanner() {
-    this.flashBanner('FINAL RUSH! x2 GOLD', '#ffd54f');
+    this.flashBanner(t('final_rush'), '#ffd54f');
   }
 
   showCustomBanner({ text, color }) {
@@ -872,7 +994,7 @@ export class UIScene extends Phaser.Scene {
       this.registry.set('stats', stats);
     }
 
-    this.modalTitle.setText(won ? 'YOU WON!' : `${winner ? winner.name : 'Chef'} WINS!`);
+    this.modalTitle.setText(won ? t('you_won') : t('wins', { name: winner ? winner.name : 'Chef' }));
     this.modalBest.setText(
       summary?.isNewBest
         ? `NEW BEST: ${this.profileService.profile.bestScore}!   •   +${summary.coinsEarned} COINS`
@@ -882,7 +1004,7 @@ export class UIScene extends Phaser.Scene {
     );
 
     const lines = ranking.slice(0, 5).map((r, i) => {
-      const tag = r.isBot ? ' [BOT]' : ' (YOU)';
+      const tag = r.id === this.localId ? ' (YOU)' : r.isBot ? ' [BOT]' : '';
       return `${i + 1}. ${r.name}${tag} — ${r.score} pts (${r.kills} KO)`;
     });
     this.modalSub.setText(lines.join('\n'));
@@ -914,9 +1036,25 @@ export class UIScene extends Phaser.Scene {
 
       this.pendingChest = summary.chest;
       this.chestOpened = false;
+      this.chestDoubled = false;
+      this.nextRoundShield = false;
+      this.rewardedBusy = false;
       this.chestBg.clear().fillStyle(0xff8a34, 1).lineStyle(3, 0x3a2430, 1);
-      this.chestBg.fillRoundedRect(-186, -19, 372, 38, 12).strokeRoundedRect(-186, -19, 372, 38, 12);
-      this.chestLabel.setText('TAP TO OPEN FREE BONUS CHEST');
+      this.chestBg.fillRoundedRect(-186, -17, 372, 34, 11).strokeRoundedRect(-186, -17, 372, 34, 11);
+      this.chestLabel.setText(t('tap_open_chest'));
+
+      const adOk = isRewardedSupported();
+      this.adRow.setVisible(adOk);
+      if (adOk) {
+        this.doubleChestBtn.container.setVisible(false); // unlocks after free chest is opened
+        this.doubleChestBtn.label.setText(t('watch_ad_double_chest'));
+        this.doubleChestBtn.bg.clear().fillStyle(0x3b6ea5, 1).lineStyle(2, 0x3a2430, 1);
+        this.doubleChestBtn.bg.fillRoundedRect(-100, -13, 200, 26, 8).strokeRoundedRect(-100, -13, 200, 26, 8);
+        this.shieldAdBtn.container.setVisible(true);
+        this.shieldAdBtn.label.setText(t('watch_ad_shield'));
+        this.shieldAdBtn.bg.clear().fillStyle(0x2e8b57, 1).lineStyle(2, 0x3a2430, 1);
+        this.shieldAdBtn.bg.fillRoundedRect(-100, -13, 200, 26, 8).strokeRoundedRect(-100, -13, 200, 26, 8);
+      }
 
       const q = summary.closestQuest;
       const achNote = summary.newAchievements.length > 0
@@ -1030,15 +1168,15 @@ export class UIScene extends Phaser.Scene {
       if (myRank > 0 && ranking[myRank - 1]) {
         const ahead = ranking[myRank - 1];
         const gap = Math.max(1, ahead.score - localChef.score);
-        this.rivalText.setText(`Rival #${myRank}: ${ahead.name} (+${gap})`);
+        this.rivalText.setText(t('rival_gap', { rank: myRank, name: ahead.name, gap }));
       } else if (myRank === 0 && localChef.score > 0) {
-        this.rivalText.setText('Leading the kitchen!');
+        this.rivalText.setText(t('leading'));
       } else {
         this.rivalText.setText('');
       }
 
       if (!localChef.alive && state.phase === MATCH_PHASE.PLAYING) {
-        this.respawnText.setText(`Respawning in ${Math.max(1, Math.ceil(localChef.respawnTimer))}...`);
+        this.respawnText.setText(t('respawning', { s: Math.max(1, Math.ceil(localChef.respawnTimer)) }));
         this.respawnText.setVisible(true);
       } else {
         this.respawnText.setVisible(false);
@@ -1130,6 +1268,24 @@ export class UIScene extends Phaser.Scene {
 
     this.drawMinimap(state);
     this.updateCrownArrow();
+    this.refreshOnlineBadge();
+  }
+
+  refreshOnlineBadge() {
+    if (!this.onlineBadge) return;
+    const s = this.gameScene?.session;
+    if (!s || s.mode !== 'online') {
+      this.onlineBadge.setVisible(false);
+      return;
+    }
+    this.onlineBadge.setVisible(true);
+    const seats = s.getSeatCounts();
+    this.onlineBadgeBg.clear().fillStyle(0x2a1822, 0.78).lineStyle(2, 0x3a2430, 1);
+    this.onlineBadgeBg.fillRoundedRect(-80, -19, 160, 42, 10).strokeRoundedRect(-80, -19, 160, 42, 10);
+    this.onlineSeatText.setText(t('live_badge', { live: seats.live, bots: seats.bots }));
+    this.onlineRoomBg.clear().fillStyle(0x3b6ea5, 0.92).fillRoundedRect(-72, -10, 144, 19, 6);
+    const actionLabel = isInviteSupported() ? t('invite') : t('copy_code');
+    this.onlineRoomText.setText(`${t('room_label')}: ${s.roomId || '---'} • ${actionLabel}`);
   }
 
   update(time, delta) {

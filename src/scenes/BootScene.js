@@ -2,7 +2,13 @@ import Phaser from 'phaser';
 import { CONFIG } from '../config.js';
 import { INGREDIENT_TYPES, POWERUP_TYPES, OBSTACLE_TYPES } from '../game/constants.js';
 import { makeChef, CUISINES } from '../game/chef.js';
-import { setLoadingProgress } from '../net/bridge.js';
+import {
+  getLaunchRoomId,
+  getLocalPlayerDisplayName,
+  isMultiplayerSupported,
+  setLoadingProgress,
+} from '../net/bridge.js';
+import { joinMatchOnline } from '../net/onlineSession.js';
 
 export function loadSvgDataUrlTexture(scene, key, dataUrl, replace = false) {
   return new Promise((resolve, reject) => {
@@ -152,6 +158,30 @@ export class BootScene extends Phaser.Scene {
     }
 
     setLoadingProgress(100);
+
+    // Honor invite deep link (`launchRoomId` / `?multiplayer_room=...`) directly without menu
+    const launchRoomId = getLaunchRoomId();
+    if (launchRoomId && isMultiplayerSupported()) {
+      const profileService = this.registry.get('profileService') || null;
+      try {
+        const onlineSession = await joinMatchOnline({
+          mode: 'join',
+          roomCode: launchRoomId,
+          localName: getLocalPlayerDisplayName(),
+          preferredCuisine,
+          botSkillFactor: profileService ? profileService.getBotSkillFactor() : 1.0,
+        });
+        this.scene.start('GameScene', {
+          localId: onlineSession.localId,
+          preferredCuisine,
+          onlineSession,
+        });
+        return;
+      } catch (err) {
+        console.warn('[BootScene] Failed to join launchRoomId, opening menu:', err);
+      }
+    }
+
     // Do NOT send game_ready here: MenuScene fires it on its first interactive frame.
     this.scene.start('MenuScene');
   }

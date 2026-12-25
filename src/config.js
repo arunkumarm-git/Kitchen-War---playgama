@@ -1,7 +1,7 @@
 // Single source of truth for all tunable Kitchen War numbers.
 export const CONFIG = {
   GAME_TITLE: 'Kitchen War',
-  GAME_VERSION: '0.4.0',
+  GAME_VERSION: '1.0.0',
 
   // World
   ARENA_WIDTH: 3000,

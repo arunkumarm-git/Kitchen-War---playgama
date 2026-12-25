@@ -115,6 +115,16 @@ export function createProfileService({ rawProfile = null, fallbackStats = null, 
     return def;
   }
 
+  function addRewardedBonus(coins = 0, xp = 0) {
+    const safeCoins = Math.max(0, Math.floor(coins));
+    const safeXp = Math.max(0, Math.floor(xp));
+    profile.coins += safeCoins;
+    profile.totalXp += safeXp;
+    if (safeXp > 0) submitLeaderboardScore('total_xp', safeXp);
+    persist();
+    return { coins: safeCoins, xp: safeXp };
+  }
+
   return {
     get profile() {
       return profile;
@@ -137,6 +147,7 @@ export function createProfileService({ rawProfile = null, fallbackStats = null, 
     claimQuest,
     selectCosmetic,
     unlockLiveAchievement,
+    addRewardedBonus,
     persist,
   };
 }

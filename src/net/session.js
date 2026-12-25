@@ -75,15 +75,23 @@ export function createOfflineSession({
 
   return {
     mode: 'offline',
+    roomId: '',
+    isHost: true,
     localId: allBots ? null : localId,
     get state() {
       return sim.state;
     },
+    getSeatCounts: () => {
+      const live = sim.state.chefs.filter((c) => !c.isBot).length;
+      return { live, bots: sim.state.chefs.length - live };
+    },
+    getBandwidthStats: () => ({ txBps: 0, rxBps: 0 }),
     getPlayers: () => players,
     getLeaderboard: () => sim.getLeaderboard(),
     getChefById: (id) => sim.getChefById(id),
     spawnPowerupAt: (type, x, y) => sim.spawnPowerupAt(type, x, y),
     step,
     startNewRound,
+    destroy: () => {},
   };
 }

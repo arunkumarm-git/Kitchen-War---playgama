@@ -293,3 +293,127 @@ export function vibrate(ms = 25) {
     }
   }
 }
+
+// --- Advertisement (verified live Bridge v2.5.3 docs) ---
+export function isInterstitialSupported() {
+  const bridge = getRawBridge();
+  return !!(initialized && bridge?.advertisement?.isInterstitialSupported);
+}
+
+export function showInterstitial(placement = 'round_end') {
+  const bridge = getRawBridge();
+  if (!initialized || !bridge?.advertisement?.showInterstitial) return;
+  try {
+    // Do NOT add any custom game timer — Bridge manages minimumDelayBetweenInterstitial.
+    bridge.advertisement.showInterstitial(placement);
+  } catch (err) {
+    console.warn('[Bridge] showInterstitial failed:', err);
+  }
+}
+
+export function isRewardedSupported() {
+  const bridge = getRawBridge();
+  return !!(initialized && bridge?.advertisement?.isRewardedSupported);
+}
+
+export function showRewarded(placement = 'double_chest') {
+  return new Promise((resolve) => {
+    const bridge = getRawBridge();
+    if (!initialized || !bridge?.advertisement?.showRewarded || !isRewardedSupported()) {
+      resolve(false);
+      return;
+    }
+
+    let settled = false;
+    let earned = false;
+    const evName = bridge.EVENT_NAME?.REWARDED_STATE_CHANGED;
+
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      resolve(ok);
+    };
+
+    const handler = (state) => {
+      // Grant reward STRICTLY on `rewarded` state (Playgama rule 2.2.5)
+      if (state === 'rewarded') {
+        earned = true;
+      } else if (state === 'closed') {
+        if (evName && typeof bridge.advertisement.off === 'function') {
+          try { bridge.advertisement.off(evName, handler); } catch {}
+        }
+        finish(earned);
+      } else if (state === 'failed') {
+        if (evName && typeof bridge.advertisement.off === 'function') {
+          try { bridge.advertisement.off(evName, handler); } catch {}
+        }
+        finish(false);
+      }
+    };
+
+    if (evName && typeof bridge.advertisement.on === 'function') {
+      bridge.advertisement.on(evName, handler);
+    }
+
+    try {
+      bridge.advertisement.showRewarded(placement);
+    } catch {
+      finish(false);
+    }
+  });
+}
+
+// --- Clipboard (Plain JS Bridge API) ---
+export async function copyToClipboard(text) {
+  const bridge = getRawBridge();
+  if (initialized && bridge?.clipboard?.isSupported && typeof bridge.clipboard.write === 'function') {
+    try {
+      await bridge.clipboard.write(text);
+      return true;
+    } catch {}
+  }
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {}
+  }
+  return false;
+}
+
+// --- Multiplayer helper getters (verified live Bridge v2.5.3 docs) ---
+export function getMultiplayer() {
+  const bridge = getRawBridge();
+  if (!initialized || !bridge?.multiplayer) return null;
+  return bridge.multiplayer;
+}
+
+export function isMultiplayerSupported() {
+  const mp = getMultiplayer();
+  return !!(mp && mp.isSupported);
+}
+
+export function getLaunchRoomId() {
+  const mp = getMultiplayer();
+  return mp?.launchRoomId || '';
+}
+
+export function isInviteSupported() {
+  const mp = getMultiplayer();
+  return !!(mp && mp.isInviteSupported);
+}
+
+export function getMultiplayerTargetHost() {
+  const bridge = getRawBridge();
+  return bridge?.MULTIPLAYER_TARGET?.HOST || 'host';
+}
+
+export function getBridgeEventNames() {
+  const bridge = getRawBridge();
+  return bridge?.EVENT_NAME || {};
+}
+
+export function getLocalPlayerDisplayName() {
+  const bridge = getRawBridge();
+  return (initialized && bridge?.player?.name) ? bridge.player.name : 'You';
+}

@@ -2,6 +2,8 @@ import Phaser from 'phaser';
 import { CONFIG } from './config.js';
 import { getServerTimeUtc, initBridge, storageGet, subscribeDeviceEvents, subscribePlatformEvents } from './net/bridge.js';
 import { createProfileService } from './net/profileService.js';
+import { createTelemetry } from './net/telemetry.js';
+import { setLanguage } from './i18n.js';
 import { createAudioManager } from './game/audio.js';
 import { BootScene } from './scenes/BootScene.js';
 import { MenuScene } from './scenes/MenuScene.js';
@@ -22,6 +24,8 @@ function parseIntSafe(val, fallback = 0) {
 async function bootstrap() {
   // Mandatory Plain JS startup order: Bridge initializes BEFORE Phaser loads or renders.
   const bridgeInfo = await initBridge();
+  setLanguage(bridgeInfo.language);
+  const telemetry = createTelemetry();
 
   // Read ALL persisted keys in ONE batched Bridge Storage call (never localStorage).
   const [savedMusic, savedSfx, savedBest, savedWins, savedMatches, savedCuisine, savedProfile] =
@@ -74,8 +78,13 @@ async function bootstrap() {
 
   game.registry.set('audio', audio);
   game.registry.set('profileService', profileService);
+  game.registry.set('telemetry', telemetry);
   game.registry.set('stats', fallbackStats);
   game.registry.set('preferredCuisine', savedCuisine || null);
+
+  if (game.canvas) {
+    game.canvas.addEventListener('webglcontextlost', () => telemetry.onWebGLContextLost());
+  }
 
   const handlePause = (isPaused) => {
     audio.mute('platform_pause', isPaused);

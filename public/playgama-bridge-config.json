@@ -8,6 +8,7 @@
     },
     "rewarded": {
       "placements": [
+        { "id": "double_chest" },
         { "id": "spawn_shield" }
       ]
     }

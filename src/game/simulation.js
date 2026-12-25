@@ -1123,5 +1123,80 @@ export function createSimulation({
       state.powerups.push(pu);
       return pu;
     },
+    replaceBotWithHuman: (humanId, humanName, cuisine = null) => {
+      const existing = state.chefs.find((c) => c.id === humanId);
+      if (existing) {
+        existing.isBot = false;
+        existing.name = humanName;
+        if (cuisine) existing.cuisine = cuisine;
+        return existing;
+      }
+      const botSlot = state.chefs.find((c) => c.isBot);
+      if (!botSlot) return null;
+      const spot = pickSafeSpawn(botSlot.id);
+      botSlot.id = humanId;
+      botSlot.name = humanName;
+      botSlot.isBot = false;
+      botSlot.cuisine = cuisine || null;
+      botSlot.x = spot.x;
+      botSlot.y = spot.y;
+      botSlot.alive = true;
+      botSlot.hp = CONFIG.MAX_HP;
+      botSlot.score = 0;
+      botSlot.kills = 0;
+      botSlot.deaths = 0;
+      botSlot.ingredientsCount = 0;
+      botSlot.panScale = CONFIG.PAN_MIN_SCALE;
+      botSlot.spawnProtect = CONFIG.SPAWN_PROTECT_TIME;
+      clearChefBuffs(botSlot);
+      return botSlot;
+    },
+    replaceHumanWithBot: (humanId, botName = 'Chef Bot') => {
+      const chef = state.chefs.find((c) => c.id === humanId);
+      if (!chef) return null;
+      chef.isBot = true;
+      chef.name = botName;
+      return chef;
+    },
+    hydrateFromSnapshot: (snap) => {
+      if (!snap || !Array.isArray(snap.chefs)) return;
+      state.round = snap.round || state.round;
+      state.phase = snap.phase || state.phase;
+      state.countdownBeat = snap.countdownBeat || 0;
+      state.timeRemaining = Number.isFinite(snap.timeRemaining) ? snap.timeRemaining : state.timeRemaining;
+      state.rushActive = !!snap.rushActive;
+      state.stoveFlareState = snap.stoveFlareState || 'idle';
+      state.stoveFlareTimer = Number.isFinite(snap.stoveFlareTimer) ? snap.stoveFlareTimer : CONFIG.STOVE_FLARE_CYCLE;
+      state.winnerId = snap.winnerId || null;
+      state.elapsed = Number.isFinite(snap.elapsed) ? snap.elapsed : state.elapsed;
+
+      state.chefs = snap.chefs.map((sc) => {
+        const entity = createChefEntity({
+          id: sc.id,
+          name: sc.name,
+          isBot: !!sc.isBot,
+          cuisine: sc.cuisine || null,
+          x: sc.x,
+          y: sc.y,
+          angle: sc.angle || 0,
+        });
+        Object.assign(entity, sc);
+        entity.hitIds = new Set();
+        entity.clashIds = new Set();
+        return entity;
+      });
+      if (Array.isArray(snap.ingredients)) {
+        state.ingredients = snap.ingredients.map((i) => ({ ...i, vx: 0, vy: 0 }));
+        state.nextIngredientId = state.ingredients.reduce((m, i) => Math.max(m, i.id), 0) + 1;
+      }
+      if (Array.isArray(snap.powerups)) {
+        state.powerups = snap.powerups.map((p) => ({ ...p }));
+        state.nextPowerupId = state.powerups.reduce((m, p) => Math.max(m, p.id), 0) + 1;
+      }
+      if (Array.isArray(snap.firePatches)) {
+        state.firePatches = snap.firePatches.map((f) => ({ ...f }));
+        state.nextFirePatchId = state.firePatches.reduce((m, f) => Math.max(m, f.id), 0) + 1;
+      }
+    },
   };
 }

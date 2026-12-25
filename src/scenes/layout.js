@@ -163,7 +163,7 @@ export function computeHudLayout(width, height, safe = { top: 0, right: 0, botto
       : bottom - Math.max(joyRadius, swingRadius) * 2 - 44
     : bottom - 18;
 
-  const modalScale = Math.min(1, (width - safe.left - safe.right - 22) / 480, (height - safe.top - safe.bottom - 22) / 428);
+  const modalScale = Math.min(1, (width - safe.left - safe.right - 22) / 480, (height - safe.top - safe.bottom - 22) / 444);
 
   return {
     left,

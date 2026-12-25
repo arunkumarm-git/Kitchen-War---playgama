@@ -4,7 +4,10 @@ import { MATCH_PHASE, OBSTACLE_TYPES, SIM_EVENT } from '../game/constants.js';
 import { distSq, getPanReach, getPanWorldPose } from '../game/collision.js';
 import { getCosmeticById } from '../game/cosmetics.js';
 import { createOfflineSession } from '../net/session.js';
-import { isTouchDevice, vibrate } from '../net/bridge.js';
+import { isTouchDevice, sendGameReady, vibrate } from '../net/bridge.js';
+import { makeChef } from '../game/chef.js';
+import { loadSvgDataUrlTexture } from './BootScene.js';
+import { t } from '../i18n.js';
 
 const POWERUP_COLORS = {
   speed: 0x29b6f6,
@@ -49,15 +52,24 @@ export class GameScene extends Phaser.Scene {
     this.hasMovedOnce = false;
     this.hasSwungOnce = false;
     this.speedEchoTimer = 0;
+    this.pendingOnlineSession = null;
+    this.startWithShield = false;
+    this.pendingChefTextures = new Set();
+    this.telemetry = null;
+    this.debugText = null;
+    this.debugVisible = false;
   }
 
   init(data) {
     this.localId = data?.localId || 'player_local';
     this.preferredCuisine = data?.preferredCuisine ?? this.registry.get('preferredCuisine') ?? null;
+    this.pendingOnlineSession = data?.onlineSession || null;
+    this.startWithShield = !!data?.startWithShield;
   }
 
   create() {
     this.profileService = this.registry.get('profileService') || null;
+    this.telemetry = this.registry.get('telemetry') || null;
     this.touchEnabled = isTouchDevice();
     this.touchInput = { active: this.touchEnabled, mx: 0, my: 0, swing: false, swingPending: false, dashPending: false };
     const profile = this.profileService?.profile || null;
@@ -68,12 +80,35 @@ export class GameScene extends Phaser.Scene {
     };
     this.localLevel = this.profileService ? this.profileService.getLevelInfo().level : 1;
 
-    this.session = createOfflineSession({
-      localId: this.localId,
-      localName: 'You',
-      preferredCuisine: this.preferredCuisine,
-      botSkillFactor: this.profileService ? this.profileService.getBotSkillFactor() : 1.0,
-    });
+    if (this.pendingOnlineSession) {
+      this.session = this.pendingOnlineSession;
+      this.pendingOnlineSession = null;
+      this.localId = this.session.localId;
+      this.session.setStatusHandler?.((status) => {
+        if (status === 'offline_fallback') {
+          this.events.emit('hud:banner', { text: t('online_lost'), color: '#ffb02e' });
+        } else if (status === 'host_migrated') {
+          this.events.emit('hud:banner', { text: 'Host migrated — game on!', color: '#80deea' });
+        }
+      });
+      // Launched directly via launchRoomId (bypassing MenuScene): fire game_ready now.
+      sendGameReady();
+    } else {
+      this.session = createOfflineSession({
+        localId: this.localId,
+        localName: 'You',
+        preferredCuisine: this.preferredCuisine,
+        botSkillFactor: this.profileService ? this.profileService.getBotSkillFactor() : 1.0,
+      });
+    }
+
+    if (this.startWithShield) {
+      const me = this.session.getChefById(this.localId);
+      if (me) me.hasShield = true;
+      this.startWithShield = false;
+    }
+
+    this.telemetry?.trackMatchStart(this.session.mode);
     this.cameras.main.setBackgroundColor(CONFIG.HUD_BG_COLOR);
 
     this.audio = this.registry.get('audio') || null;
@@ -125,6 +160,29 @@ export class GameScene extends Phaser.Scene {
       this.audio.play('countdown');
     }
 
+    this.pendingChefTextures.clear();
+
+    // Dev-only F3 network/session diagnostic overlay (never binds Esc)
+    this.debugVisible = false;
+    if (import.meta.env?.DEV) {
+      this.debugText = this.add
+        .text(14, 14, '', {
+          fontFamily: 'monospace',
+          fontSize: '12px',
+          color: '#ffe066',
+          backgroundColor: '#1a0f14cc',
+          padding: { x: 8, y: 6 },
+        })
+        .setScrollFactor(0)
+        .setDepth(500)
+        .setVisible(false);
+      this.input.keyboard.on('keydown-F3', (ev) => {
+        ev.preventDefault?.();
+        this.debugVisible = !this.debugVisible;
+        if (this.debugText) this.debugText.setVisible(this.debugVisible);
+      });
+    }
+
     // Launch dedicated crisp HUD overlay scene
     this.scene.launch('UIScene', { localId: this.localId });
 
@@ -132,6 +190,9 @@ export class GameScene extends Phaser.Scene {
     this.events.once('shutdown', () => {
       this.scale.off('resize', this.handleResize, this);
       this.scene.stop('UIScene');
+      this.session?.destroy?.();
+      this.session = null;
+      this.pendingChefTextures.clear();
     });
 
     if (import.meta.env?.DEV) {
@@ -435,11 +496,20 @@ export class GameScene extends Phaser.Scene {
     return { mx, my, angle, swing, dash };
   }
 
-  restartRound() {
+  restartRound(startWithShield = false) {
+    if (this.session.mode === 'online' && !this.session.isHost) {
+      this.events.emit('hud:banner', { text: 'Waiting for host...', color: '#80deea' });
+      return;
+    }
     this.hitstopTimer = 0;
     this.session.startNewRound();
+    if (startWithShield) {
+      const me = this.session.getChefById(this.localId);
+      if (me) me.hasShield = true;
+    }
     for (const s of this.splats) s.sprite.destroy();
     this.splats = [];
+    this.telemetry?.trackMatchStart(this.session.mode);
     this.syncViews(true);
     this.events.emit('hud:reset');
     if (this.session.state.phase === MATCH_PHASE.COUNTDOWN) {
@@ -481,8 +551,9 @@ export class GameScene extends Phaser.Scene {
 
     const swingArc = this.add.graphics().setDepth(CONFIG.PAN_DEPTH - 1);
 
+    const texKey = this.ensureChefTexture(chef);
     const sprite = this.add
-      .image(chef.x, chef.y, `chef_${chef.id}`)
+      .image(chef.x, chef.y, texKey)
       .setDisplaySize(CONFIG.CHEF_DISPLAY_SIZE, CONFIG.CHEF_DISPLAY_SIZE)
       .setDepth(CONFIG.CHEF_DEPTH);
 
@@ -494,9 +565,7 @@ export class GameScene extends Phaser.Scene {
       )
       .setDepth(CONFIG.PAN_DEPTH);
 
-    const labelStr = chef.isBot
-      ? `${chef.name} [BOT]`
-      : `Lv.${this.localLevel || 1} ${chef.name}`;
+    const labelStr = this.formatChefLabel(chef, isLocal);
     const label = this.add
       .text(chef.x, chef.y - 54, labelStr, {
         fontFamily: 'Trebuchet MS, Segoe UI, system-ui, sans-serif',
@@ -511,7 +580,46 @@ export class GameScene extends Phaser.Scene {
 
     const hpBar = this.add.graphics().setDepth(CONFIG.CHEF_DEPTH + 9);
 
-    return { ring, aura, shieldRing, protectRing, swingArc, sprite, pan, label, hpBar };
+    return {
+      ring,
+      aura,
+      shieldRing,
+      protectRing,
+      swingArc,
+      sprite,
+      pan,
+      label,
+      hpBar,
+      lastLabelText: labelStr,
+      appliedTexKey: texKey,
+    };
+  }
+
+  formatChefLabel(chef, isLocal) {
+    if (isLocal) return `Lv.${this.localLevel || 1} ${chef.name}`;
+    return chef.isBot ? `${chef.name} [BOT]` : chef.name;
+  }
+
+  ensureChefTexture(chef) {
+    const desired = chef.id === this.localId ? 'chef_player_local' : `chef_${chef.id}`;
+    if (this.textures.exists(desired)) return desired;
+    if (!this.pendingChefTextures.has(desired)) {
+      this.pendingChefTextures.add(desired);
+      const art = makeChef(chef.id, chef.cuisine || undefined);
+      loadSvgDataUrlTexture(this, desired, art.url, false)
+        .then(() => {
+          this.pendingChefTextures.delete(desired);
+          const v = this.chefViews.get(chef.id);
+          if (v && v.sprite?.active && this.textures.exists(desired)) {
+            v.sprite.setTexture(desired);
+            v.appliedTexKey = desired;
+          }
+        })
+        .catch(() => {
+          this.pendingChefTextures.delete(desired);
+        });
+    }
+    return this.textures.exists('chef_bot_1') ? 'chef_bot_1' : 'chef_player_local';
   }
 
   spawnHitFx(x, y, scale = 0.28, tint = null) {
@@ -781,6 +889,12 @@ export class GameScene extends Phaser.Scene {
             this.audio.play(ev.winnerId === this.localId ? 'win' : 'lose');
           }
           const myRank = ev.ranking.findIndex((r) => r.id === this.localId) + 1;
+          this.telemetry?.trackMatchEnd({
+            mode: this.session.mode,
+            rank: myRank > 0 ? myRank : 8,
+            score: localChef ? localChef.score : 0,
+            durationSec: this.session.state.elapsed,
+          });
           this.events.emit('hud:round_over', {
             winnerId: ev.winnerId,
             ranking: ev.ranking,
@@ -799,6 +913,12 @@ export class GameScene extends Phaser.Scene {
           });
           break;
         }
+        case 'round_started':
+          for (const s of this.splats) s.sprite.destroy();
+          this.splats = [];
+          this.events.emit('hud:reset');
+          this.telemetry?.trackMatchStart(this.session.mode);
+          break;
         default:
           break;
       }
@@ -808,6 +928,7 @@ export class GameScene extends Phaser.Scene {
   syncViews(snapCamera = false, frameDt = 1 / 60) {
     const state = this.session.state;
     const elapsed = state.elapsed;
+    const localChef = this.session.getChefById(this.localId);
 
     // Check live in-match achievement unlocks (idempotent — never double-grants!)
     if (this.profileService && localChef) {
@@ -1110,6 +1231,21 @@ export class GameScene extends Phaser.Scene {
         view.protectRing.setPosition(chef.x, chef.y).setScale(pp);
       }
 
+      const isLocal = chef.id === this.localId;
+      const desiredLabel = this.formatChefLabel(chef, isLocal);
+      if (view.lastLabelText !== desiredLabel) {
+        view.label.setText(desiredLabel);
+        view.lastLabelText = desiredLabel;
+      }
+      const desiredTex = isLocal ? 'chef_player_local' : `chef_${chef.id}`;
+      if (view.appliedTexKey !== desiredTex) {
+        const nextTex = this.ensureChefTexture(chef);
+        if (nextTex !== view.appliedTexKey) {
+          view.sprite.setTexture(nextTex);
+          view.appliedTexKey = nextTex;
+        }
+      }
+
       view.label.setPosition(chef.x, chef.y - 54);
 
       const bw = 54;
@@ -1130,7 +1266,6 @@ export class GameScene extends Phaser.Scene {
     }
 
     // Camera follow & listener sync
-    const localChef = this.session.getChefById(this.localId);
     if (localChef) {
       if (this.audio) this.audio.setListener(localChef.x, localChef.y);
       if (snapCamera) {
@@ -1146,9 +1281,11 @@ export class GameScene extends Phaser.Scene {
   }
 
   update(_time, delta) {
-    if (this.pausedByPlatform) return;
+    if (this.pausedByPlatform || !this.session) return;
 
     const frameDt = Math.min(delta / 1000, CONFIG.MAX_FRAME_DT);
+    const activeGameplay = this.session.state.phase === MATCH_PHASE.PLAYING;
+    this.telemetry?.recordFrame(delta, activeGameplay);
 
     // Brief micro-hitstop for meaty pan hits
     if (this.hitstopTimer > 0) {
@@ -1170,7 +1307,7 @@ export class GameScene extends Phaser.Scene {
         if (!chef.alive || !chef.moving || (chef.speedTimer <= 0 && chef.dashTimer <= 0 && chef.snackSpeedTimer <= 0)) continue;
         const tint = chef.dashTimer > 0 ? 0xffe066 : chef.snackSpeedTimer > 0 ? 0x86efac : 0x29b6f6;
         const ghost = this.add
-          .image(chef.x, chef.y, `chef_${chef.id}`)
+          .image(chef.x, chef.y, chef.id === this.localId ? 'chef_player_local' : this.textures.exists(`chef_${chef.id}`) ? `chef_${chef.id}` : 'chef_bot_1')
           .setDisplaySize(CONFIG.CHEF_DISPLAY_SIZE, CONFIG.CHEF_DISPLAY_SIZE)
           .setRotation(chef.angle)
           .setTint(tint)
@@ -1187,5 +1324,13 @@ export class GameScene extends Phaser.Scene {
     }
 
     this.syncViews(false, frameDt);
+
+    if (this.debugVisible && this.debugText) {
+      const seats = this.session.getSeatCounts();
+      const bw = this.session.getBandwidthStats();
+      this.debugText.setText(
+        `mode: ${this.session.mode} | host: ${this.session.isHost}\nroom: ${this.session.roomId || '-'}\nLIVE: ${seats.live} | BOT: ${seats.bots}\ntx: ${(bw.txBps / 1024).toFixed(1)} KB/s | rx: ${(bw.rxBps / 1024).toFixed(1)} KB/s`
+      );
+    }
   }
 }

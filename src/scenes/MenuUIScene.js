@@ -10,11 +10,15 @@ import {
 import {
   getLeaderboardEntries,
   getLeaderboardsType,
+  getLocalPlayerDisplayName,
   getSafeArea,
+  isMultiplayerSupported,
   isTouchDevice,
   showNativeLeaderboardPopup,
   storageSet,
 } from '../net/bridge.js';
+import { joinMatchOnline } from '../net/onlineSession.js';
+import { t } from '../i18n.js';
 import { loadSvgDataUrlTexture } from './BootScene.js';
 import { computeMenuLayout } from './layout.js';
 
@@ -37,10 +41,11 @@ export class MenuUIScene extends Phaser.Scene {
     this.profileService = null;
     this.cuisineButtons = [];
     this.starting = false;
-    this.activeModalTab = null; // null | 'gifts' | 'quests' | 'style' | 'ranks'
+    this.activeModalTab = null; // null | 'gifts' | 'quests' | 'style' | 'ranks' | 'friends'
     this.activeStyleSlot = 'pan';
     this.activeRankPeriod = 'permanent';
     this.rankEntriesCache = null;
+    this.matchmakingToken = 0;
   }
 
   create() {
@@ -64,12 +69,14 @@ export class MenuUIScene extends Phaser.Scene {
 
     this.buildOverlay();
     this.buildHubModal();
+    this.buildFindingOverlay();
     this.layoutOverlay();
     this.refreshDynamicLabels();
 
     this.scale.on('resize', this.layoutOverlay, this);
     this.events.once('shutdown', () => {
       this.scale.off('resize', this.layoutOverlay, this);
+      this.matchmakingToken += 1;
       this.cuisineButtons = [];
     });
   }
@@ -164,7 +171,7 @@ export class MenuUIScene extends Phaser.Scene {
       .setOrigin(0.5);
 
     this.cuisineLabel = this.add
-      .text(0, -34, 'CHEF STYLE', {
+      .text(0, -34, t('chef_style'), {
         fontFamily: FONT,
         fontSize: '12px',
         fontStyle: 'bold',
@@ -241,27 +248,37 @@ export class MenuUIScene extends Phaser.Scene {
     });
     this.refreshChefPreview();
 
-    // Main PLAY button (balanced neatly beside the live chef preview!)
-    this.playBtn = this.add.container(36, 78);
-    const pImg = this.add.image(0, 0, 'ui_button').setScale(0.62).setInteractive({ useHandCursor: true });
+    // Main PLAY button (centered nicely beside live preview; leaves room for FRIENDS when MP supported)
+    const mpSupported = isMultiplayerSupported();
+    this.playBtn = this.add.container(mpSupported ? 0 : 36, 78);
+    const playScale = mpSupported ? 0.52 : 0.62;
+    const pImg = this.add.image(0, 0, 'ui_button').setScale(playScale).setInteractive({ useHandCursor: true });
     const pTxt = this.add
-      .text(0, -4, 'PLAY', {
+      .text(0, -3, t('play'), {
         fontFamily: FONT,
-        fontSize: '32px',
+        fontSize: mpSupported ? '28px' : '32px',
         fontStyle: 'bold',
         color: '#fff8ec',
         stroke: '#3a2430',
         strokeThickness: 7,
       })
       .setOrigin(0.5);
-    pImg.on('pointerover', () => pImg.setScale(0.66));
-    pImg.on('pointerout', () => pImg.setScale(0.62));
+    pImg.on('pointerover', () => pImg.setScale(playScale + 0.035));
+    pImg.on('pointerout', () => pImg.setScale(playScale));
     pImg.on('pointerdown', (p, lx, ly, ev) => {
       ev.stopPropagation();
       this.clickSfx();
       this.startGame();
     });
     this.playBtn.add([pImg, pTxt]);
+
+    // FRIENDS button (hidden completely when !isMultiplayerSupported per Playgama Required Step 8)
+    this.friendsBtn = null;
+    if (mpSupported) {
+      this.friendsBtn = this.makeModalButton(172, 78, 102, 48, t('play_with_friends'), 0x3b6ea5, () => {
+        this.openHub('friends');
+      });
+    }
 
     // Zeigarnik closest-quest progress teaser strip inside card
     this.questTeaser = this.add.container(0, 140);
@@ -285,7 +302,7 @@ export class MenuUIScene extends Phaser.Scene {
     });
     this.questTeaser.add([this.qtBg, this.qtFill, this.qtText, qtHit]);
 
-    this.menuCard.add([
+    const cardItems = [
       this.titleText,
       this.statsText,
       this.cuisineLabel,
@@ -293,16 +310,18 @@ export class MenuUIScene extends Phaser.Scene {
       this.previewStage,
       this.playBtn,
       this.questTeaser,
-    ]);
+    ];
+    if (this.friendsBtn) cardItems.push(this.friendsBtn);
+    this.menuCard.add(cardItems);
 
     // Bottom navigation hub pills (GIFTS, QUESTS, STYLE, RANKS)
     this.navRow = this.add.container(0, 0);
     this.navPills = {};
     const navDefs = [
-      { id: 'gifts', label: 'GIFTS', color: 0xd8574a },
-      { id: 'quests', label: 'QUESTS', color: 0x2e8b57 },
-      { id: 'style', label: 'STYLE', color: 0x8d5a3b },
-      { id: 'ranks', label: 'RANKS', color: 0x3b6ea5 },
+      { id: 'gifts', label: t('gifts'), color: 0xd8574a },
+      { id: 'quests', label: t('quests'), color: 0x2e8b57 },
+      { id: 'style', label: t('style'), color: 0x8d5a3b },
+      { id: 'ranks', label: t('ranks'), color: 0x3b6ea5 },
     ];
     navDefs.forEach((def, idx) => {
       const c = this.add.container((idx - 1.5) * 98, 0);
@@ -354,9 +373,7 @@ export class MenuUIScene extends Phaser.Scene {
     this.refreshAudioPills();
 
     const touch = isTouchDevice();
-    const copy = touch
-      ? 'Left thumb moves  •  Right buttons: SWING & DASH'
-      : 'Mouse/WASD: move  •  Click/Space: swing  •  Shift/Right-Click: dash';
+    const copy = touch ? t('hint_touch') : t('hint_desktop');
     this.hintText = this.add
       .text(0, 0, copy, {
         fontFamily: FONT,
@@ -469,7 +486,85 @@ export class MenuUIScene extends Phaser.Scene {
     } else if (this.activeModalTab === 'ranks') {
       this.hubTitle.setText('RANKINGS');
       this.renderRanksTab(ps, p);
+    } else if (this.activeModalTab === 'friends') {
+      this.hubTitle.setText(t('play_with_friends'));
+      this.renderFriendsTab();
     }
+  }
+
+  renderFriendsTab() {
+    this.hubBody.add(
+      this.add
+        .text(0, -104, 'Play in a private room with friends!\nEmpty chef seats fill automatically with bots.', {
+          fontFamily: FONT,
+          fontSize: '15px',
+          align: 'center',
+          color: '#3a2430',
+          lineSpacing: 6,
+        })
+        .setOrigin(0.5)
+    );
+
+    this.hubBody.add(
+      this.makeModalButton(0, -14, 240, 48, t('create_room'), 0x2e8b57, () => {
+        this.closeHub();
+        this.startOnlineFlow('create');
+      })
+    );
+
+    this.hubBody.add(
+      this.makeModalButton(0, 56, 240, 48, t('join_code'), 0x3b6ea5, () => {
+        const raw = typeof window !== 'undefined' ? window.prompt('Enter room code:') : '';
+        const code = String(raw || '').trim().toUpperCase();
+        if (!code) return;
+        this.closeHub();
+        this.startOnlineFlow('join', code);
+      })
+    );
+
+    this.hubBody.add(
+      this.add
+        .text(0, 128, 'Tip: Share your room code or use the in-match INVITE button.', {
+          fontFamily: FONT,
+          fontSize: '12px',
+          color: '#5d4037',
+        })
+        .setOrigin(0.5)
+    );
+  }
+
+  buildFindingOverlay() {
+    this.findingDim = this.add.rectangle(0, 0, 100, 100, 0x24141d, 0.82).setInteractive().setVisible(false);
+    this.findingCard = this.add.container(0, 0).setVisible(false);
+    const bg = this.add.graphics();
+    bg.fillStyle(0xf3dfc0, 1).lineStyle(5, 0x3a2430, 1);
+    bg.fillRoundedRect(-180, -82, 360, 164, 22).strokeRoundedRect(-180, -82, 360, 164, 22);
+    this.findingLabel = this.add
+      .text(0, -26, t('finding_chefs'), {
+        fontFamily: FONT,
+        fontSize: '24px',
+        fontStyle: 'bold',
+        color: '#3a2430',
+      })
+      .setOrigin(0.5);
+    const playNowBtn = this.makeModalButton(0, 32, 180, 42, t('play_now'), 0xff8a34, () => {
+      // Cancel matchmaking wait cleanly and jump straight into offline bots
+      this.matchmakingToken += 1;
+      this.hideFindingOverlay();
+      this.launchGameScene(null);
+    });
+    this.findingCard.add([bg, this.findingLabel, playNowBtn]);
+  }
+
+  showFindingOverlay(msg) {
+    this.findingLabel.setText(msg || t('finding_chefs'));
+    this.findingDim.setVisible(true);
+    this.findingCard.setVisible(true);
+  }
+
+  hideFindingOverlay() {
+    this.findingDim.setVisible(false);
+    this.findingCard.setVisible(false);
   }
 
   makeModalButton(x, y, w, h, label, color, onClick, textColor = '#fff8ec') {
@@ -953,7 +1048,7 @@ export class MenuUIScene extends Phaser.Scene {
 
     this.hubBody.add(
       this.add
-        .text(0, 178, 'Global Playgama leaderboard turns on automatically when live token is configured.', {
+        .text(0, 178, t('ranks_offline_note'), {
           fontFamily: FONT,
           fontSize: '11px',
           color: '#6f4b56',
@@ -1064,10 +1159,10 @@ export class MenuUIScene extends Phaser.Scene {
 
     this.xpBarBg.clear().fillStyle(0x4b303f, 1).fillRoundedRect(-46, -4, 148, 7, 4);
     this.xpBarFill.clear().fillStyle(0x5fd36b, 1).fillRoundedRect(-46, -4, Math.max(4, 148 * lv.progress), 7, 4);
-    this.coinsText.setText(`${p.coins} COINS`);
+    this.coinsText.setText(t('coins', { n: p.coins }));
     this.specialText.setText(bonusActive ? `+20% XP!` : `${spec.name}`);
 
-    this.statsText.setText(`Best: ${p.bestScore}   •   Wins: ${p.totalWins}   •   KO: ${p.totalKills}`);
+    this.statsText.setText(t('best_wins_ko', { best: p.bestScore, wins: p.totalWins, ko: p.totalKills }));
 
     // Zeigarnik closest quest teaser
     const cq = ps.getClosestQuest();
@@ -1107,9 +1202,53 @@ export class MenuUIScene extends Phaser.Scene {
 
     this.hubDim.setPosition(width * 0.5, height * 0.5).setSize(width, height);
     this.hubModal.setPosition(width * 0.5, height * 0.5).setScale(L.hubModalScale);
+    if (this.findingDim && this.findingCard) {
+      this.findingDim.setPosition(width * 0.5, height * 0.5).setSize(width, height);
+      this.findingCard.setPosition(width * 0.5, height * 0.5).setScale(Math.min(1, L.hubModalScale * 1.1));
+    }
   }
 
   async startGame() {
+    if (this.starting) return;
+    if (isMultiplayerSupported()) {
+      await this.startOnlineFlow('quick');
+    } else {
+      await this.launchGameScene(null);
+    }
+  }
+
+  async startOnlineFlow(mode, roomCode = '') {
+    if (this.starting) return;
+    this.starting = true;
+    const myToken = ++this.matchmakingToken;
+    const preferredCuisine = this.registry.get('preferredCuisine') || null;
+    this.showFindingOverlay(mode === 'create' ? 'Creating room...' : mode === 'join' ? 'Joining room...' : t('finding_chefs'));
+
+    let onlineSession = null;
+    try {
+      onlineSession = await joinMatchOnline({
+        mode,
+        roomCode,
+        localName: getLocalPlayerDisplayName(),
+        preferredCuisine,
+        botSkillFactor: this.profileService ? this.profileService.getBotSkillFactor() : 1.0,
+      });
+    } catch (err) {
+      console.warn('[MenuUIScene] Online matchmaking unavailable, launching offline:', err?.message || err);
+    }
+
+    if (myToken !== this.matchmakingToken) {
+      // Player clicked "Play Now" or left menu while waiting — release room cleanly
+      onlineSession?.destroy?.();
+      return;
+    }
+
+    this.hideFindingOverlay();
+    this.starting = false;
+    await this.launchGameScene(onlineSession);
+  }
+
+  async launchGameScene(onlineSession) {
     if (this.starting) return;
     this.starting = true;
     const preferredCuisine = this.registry.get('preferredCuisine') || null;
@@ -1119,11 +1258,13 @@ export class MenuUIScene extends Phaser.Scene {
     } catch (err) {
       console.warn('[MenuUIScene] Could not rebuild player texture:', err);
     }
+    const localId = onlineSession ? onlineSession.localId : 'player_local';
     const menuScene = this.scene.get('MenuScene');
+    const payload = { localId, preferredCuisine, onlineSession: onlineSession || null };
     if (menuScene) {
-      menuScene.scene.start('GameScene', { localId: 'player_local', preferredCuisine });
+      menuScene.scene.start('GameScene', payload);
     } else {
-      this.scene.start('GameScene', { localId: 'player_local', preferredCuisine });
+      this.scene.start('GameScene', payload);
     }
   }
 }
