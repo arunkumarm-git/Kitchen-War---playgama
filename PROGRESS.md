@@ -16,7 +16,8 @@
 - [x] `MenuScene` live animated 8-bot skirmish, title, PLAY button, Best/Wins badge, optional 6-cuisine selector (`chef_*.svg`, persisted via Bridge storage), BGM/SFX toggles, device-appropriate hint.
 - [x] `GameScene` upgraded with obstacles (stove pulse, pot bubbles), all 7 power-up VFX, fire patches, freeze wave, splats (`MAX_SPLATS: 40`), swing arc smear, leader crown, hitstop, shake, speed ghosts, Final Rush pulse, floating popups, and every `AUDIO.md` cue.
 - [x] `UIScene` with safe-area & `2:1` desktop framing, HP/score/pan/KO, active buff radial chips, clock urgency, leaderboard + crown, BGM/SFX/MENU pills, corner minimap, off-screen crown pointer, onboarding cue, scaled round-over podium modal (batched Bridge Storage save), and device-gated multi-touch joystick + auto-aim SWING button (`isTouchDevice()` strictly from `bridge.device.type`).
-- [ ] Live browser smoke test & console-error check pending (Chrome remote debugging was not enabled in this session).
+- [x] Fixed MenuScene unclickable buttons (`Container.setScrollFactor(0)` inside zoomed camera offset child hit-test by `scrollX`/`scrollY` in Phaser 4 `InputManager.js`) by splitting UI into `MenuUIScene` (`zoom = 1, scroll = 0,0`). Added SVG favicon in `index.html` to eliminate `favicon.ico` 404. Improved live menu camera to track the action.
+- [ ] Live browser re-test pending user refresh at `http://127.0.0.1:5173/`.
 
 ## Milestone 3 — Multiplayer via Playgama Bridge
 - [ ] Waiting for OK after Milestone 2 test + `saas.publicToken`.

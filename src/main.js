@@ -4,6 +4,7 @@ import { initBridge, storageGet, subscribePlatformEvents } from './net/bridge.js
 import { createAudioManager } from './game/audio.js';
 import { BootScene } from './scenes/BootScene.js';
 import { MenuScene } from './scenes/MenuScene.js';
+import { MenuUIScene } from './scenes/MenuUIScene.js';
 import { GameScene } from './scenes/GameScene.js';
 import { UIScene } from './scenes/UIScene.js';
 
@@ -58,7 +59,7 @@ async function bootstrap() {
       pixelArt: false,
       roundPixels: false,
     },
-    scene: [BootScene, MenuScene, GameScene, UIScene],
+    scene: [BootScene, MenuScene, MenuUIScene, GameScene, UIScene],
   });
 
   game.registry.set('audio', audio);

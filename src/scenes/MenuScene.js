@@ -1,13 +1,14 @@
 import Phaser from 'phaser';
 import { CONFIG } from '../config.js';
-import { CUISINES, makeChef } from '../game/chef.js';
 import { getPanWorldPose } from '../game/collision.js';
 import { createOfflineSession } from '../net/session.js';
-import { sendGameReady, storageSet, isTouchDevice, getSafeArea } from '../net/bridge.js';
-import { loadSvgDataUrlTexture } from './BootScene.js';
+import { sendGameReady } from '../net/bridge.js';
 
-const FONT = 'Trebuchet MS, Segoe UI, system-ui, sans-serif';
-
+/**
+ * Background live 8-bot arena behind MenuUIScene.
+ * Separating MenuUIScene keeps UI hit-testing at zoom=1, scroll=(0,0) so
+ * camera zoom/scroll in the background never offsets interactive button bounds.
+ */
 export class MenuScene extends Phaser.Scene {
   constructor() {
     super({ key: 'MenuScene' });
@@ -16,29 +17,10 @@ export class MenuScene extends Phaser.Scene {
     this.demoIngs = new Map();
     this.demoPowerups = new Map();
     this.demoFires = new Map();
-    this.uiGroup = null;
-    this.audio = null;
-    this.cuisineButtons = [];
-    this.playBtn = null;
-    this.musicPill = null;
-    this.sfxPill = null;
-    this.titleText = null;
-    this.statsText = null;
-    this.hintText = null;
-    this.dimRect = null;
-    this.cardBg = null;
-    this.cuisineLabel = null;
-    this.cuisineRow = null;
     this.camFocusAngle = 0;
   }
 
   create() {
-    this.audio = this.registry.get('audio') || null;
-    if (this.audio) {
-      this.audio.attachScene(this);
-      this.audio.music(true);
-    }
-
     this.demoSession = createOfflineSession({
       allBots: true,
       skipCountdown: true,
@@ -47,27 +29,28 @@ export class MenuScene extends Phaser.Scene {
 
     this.cameras.main.setBackgroundColor(CONFIG.HUD_BG_COLOR);
     this.buildDemoWorld();
-    this.buildMenuOverlay();
     this.applyCameraLayout();
-    this.layoutOverlay();
+    this.syncDemoViews();
 
-    this.input.once('pointerdown', () => {
-      if (this.audio) this.audio.unlock();
-    });
+    // Launch crisp zoom=1 UI overlay scene on top of live arena
+    this.scene.launch('MenuUIScene');
 
-    this.scale.on('resize', this.handleResize, this);
+    this.scale.on('resize', this.applyCameraLayout, this);
     this.events.once('shutdown', () => {
-      this.scale.off('resize', this.handleResize, this);
+      this.scale.off('resize', this.applyCameraLayout, this);
+      this.scene.stop('MenuUIScene');
       this.demoChefs.clear();
       this.demoIngs.clear();
       this.demoPowerups.clear();
       this.demoFires.clear();
-      this.cuisineButtons = [];
     });
 
     if (import.meta.env?.DEV) {
       window.__KITCHEN_WAR_MENU__ = {
-        startGame: () => this.startGame(),
+        startGame: () => {
+          const ui = this.scene.get('MenuUIScene');
+          if (ui && typeof ui.startGame === 'function') ui.startGame();
+        },
       };
     }
 
@@ -91,7 +74,6 @@ export class MenuScene extends Phaser.Scene {
     this.add.tileSprite(wt * 0.5, h * 0.5, h, wt, 'wall_edge').setTileScale(0.5, 0.5).setAngle(90).setDepth(10);
     this.add.tileSprite(w - wt * 0.5, h * 0.5, h, wt, 'wall_edge').setTileScale(0.5, 0.5).setAngle(90).setDepth(10);
 
-    // Static obstacles in demo arena
     for (const ob of this.demoSession.state.obstacles) {
       const sprite = this.add
         .image(ob.x, ob.y, `obs_${ob.type}`)
@@ -104,283 +86,20 @@ export class MenuScene extends Phaser.Scene {
     this.cameras.main.centerOn(w * 0.5, h * 0.5);
   }
 
-  buildMenuOverlay() {
-    this.dimRect = this.add.rectangle(0, 0, 100, 100, 0x26141e, 0.42).setScrollFactor(0).setDepth(100);
-    this.cardBg = this.add.graphics().setScrollFactor(0).setDepth(101);
-
-    this.titleText = this.add
-      .text(0, 0, CONFIG.GAME_TITLE.toUpperCase(), {
-        fontFamily: FONT,
-        fontSize: '64px',
-        fontStyle: 'bold',
-        color: '#ff8a34',
-        stroke: '#3a2430',
-        strokeThickness: 12,
-      })
-      .setOrigin(0.5)
-      .setScrollFactor(0)
-      .setDepth(103);
-
-    this.tweens.add({
-      targets: this.titleText,
-      scale: { from: 0.98, to: 1.03 },
-      duration: 1400,
-      yoyo: true,
-      repeat: -1,
-      ease: 'Sine.easeInOut',
-    });
-
-    const stats = this.registry.get('stats') || { bestScore: 0, totalWins: 0, matchesPlayed: 0 };
-    this.statsText = this.add
-      .text(0, 0, `Best: ${stats.bestScore}   •   Wins: ${stats.totalWins}`, {
-        fontFamily: FONT,
-        fontSize: '20px',
-        fontStyle: 'bold',
-        color: '#ffe066',
-        stroke: '#3a2430',
-        strokeThickness: 5,
-      })
-      .setOrigin(0.5)
-      .setScrollFactor(0)
-      .setDepth(103);
-
-    // Cuisine picker row (Auto + 6 cuisines using existing chef_*.svg icons)
-    this.cuisineLabel = this.add
-      .text(0, 0, 'CHEF STYLE', {
-        fontFamily: FONT,
-        fontSize: '13px',
-        fontStyle: 'bold',
-        color: '#f3dfc0',
-        stroke: '#3a2430',
-        strokeThickness: 4,
-      })
-      .setOrigin(0.5)
-      .setScrollFactor(0)
-      .setDepth(103);
-
-    this.cuisineRow = this.add.container(0, 0).setScrollFactor(0).setDepth(103);
-    const options = ['auto', ...Object.keys(CUISINES)];
-    options.forEach((opt, i) => {
-      const btn = this.add.container((i - (options.length - 1) / 2) * 58, 0);
-      const bg = this.add.graphics();
-      const hit = this.add.circle(0, 0, 24, 0x000000, 0).setInteractive({ useHandCursor: true });
-
-      let visual;
-      if (opt === 'auto') {
-        visual = this.add
-          .text(0, 0, 'AUTO', {
-            fontFamily: FONT,
-            fontSize: '10px',
-            fontStyle: 'bold',
-            color: '#fff8ec',
-            stroke: '#3a2430',
-            strokeThickness: 3,
-          })
-          .setOrigin(0.5);
-      } else {
-        visual = this.add.image(0, 0, `chef_icon_${opt}`).setDisplaySize(38, 38).setRotation(-Math.PI * 0.5);
-      }
-
-      hit.on('pointerdown', (p, lx, ly, ev) => {
-        ev.stopPropagation();
-        if (this.audio) {
-          this.audio.unlock();
-          this.audio.play('button');
-        }
-        const nextCuisine = opt === 'auto' ? null : opt;
-        this.registry.set('preferredCuisine', nextCuisine);
-        storageSet([CONFIG.STORAGE_KEYS.PREFERRED_CUISINE], [nextCuisine || '']);
-        this.refreshCuisineSelection();
-      });
-
-      btn.add([bg, visual, hit]);
-      this.cuisineRow.add(btn);
-      this.cuisineButtons.push({ opt, bg, btn });
-    });
-    this.refreshCuisineSelection();
-
-    // Main Play button using ui_button.svg
-    this.playBtn = this.add.container(0, 0).setScrollFactor(0).setDepth(104);
-    const pImg = this.add.image(0, 0, 'ui_button').setScale(0.68).setInteractive({ useHandCursor: true });
-    const pTxt = this.add
-      .text(0, -4, 'PLAY', {
-        fontFamily: FONT,
-        fontSize: '34px',
-        fontStyle: 'bold',
-        color: '#fff8ec',
-        stroke: '#3a2430',
-        strokeThickness: 7,
-      })
-      .setOrigin(0.5);
-
-    pImg.on('pointerover', () => pImg.setScale(0.72));
-    pImg.on('pointerout', () => pImg.setScale(0.68));
-    pImg.on('pointerdown', (p, lx, ly, ev) => {
-      ev.stopPropagation();
-      if (this.audio) {
-        this.audio.unlock();
-        this.audio.play('button');
-      }
-      this.startGame();
-    });
-    this.playBtn.add([pImg, pTxt]);
-
-    // Separate BGM / SFX toggle pills (top-right, zero emoji)
-    this.musicPill = this.createTogglePill('BGM', () => {
-      if (!this.audio) return;
-      this.audio.unlock();
-      this.audio.setMusicEnabled(!this.audio.isMusicEnabled());
-      this.audio.play('button');
-      this.refreshAudioPills();
-    });
-    this.sfxPill = this.createTogglePill('SFX', () => {
-      if (!this.audio) return;
-      this.audio.unlock();
-      const next = !this.audio.isSfxEnabled();
-      this.audio.setSfxEnabled(next);
-      if (next) this.audio.play('button');
-      this.refreshAudioPills();
-    });
-    this.refreshAudioPills();
-
-    // Device-appropriate control hint (NO keyboard hints on mobile per Playgama 1.4.7)
-    const touch = isTouchDevice();
-    const copy = touch
-      ? 'Left thumb moves  •  Right button swings (auto-aim)'
-      : 'Mouse (or WASD) to move  •  Click / Space to swing';
-    this.hintText = this.add
-      .text(0, 0, copy, {
-        fontFamily: FONT,
-        fontSize: '15px',
-        fontStyle: 'bold',
-        color: '#f3dfc0',
-        stroke: '#3a2430',
-        strokeThickness: 4,
-      })
-      .setOrigin(0.5)
-      .setScrollFactor(0)
-      .setDepth(103);
-  }
-
-  createTogglePill(tag, onToggle) {
-    const container = this.add.container(0, 0).setScrollFactor(0).setDepth(105);
-    const bg = this.add.graphics();
-    const label = this.add
-      .text(0, 0, tag, {
-        fontFamily: FONT,
-        fontSize: '13px',
-        fontStyle: 'bold',
-        color: '#fff8ec',
-        stroke: '#3a2430',
-        strokeThickness: 3,
-      })
-      .setOrigin(0.5);
-    const hit = this.add.rectangle(0, 0, 58, 30, 0x000000, 0).setInteractive({ useHandCursor: true });
-    hit.on('pointerdown', (p, lx, ly, ev) => {
-      ev.stopPropagation();
-      onToggle();
-    });
-    container.add([bg, label, hit]);
-    return { container, bg, label };
-  }
-
-  refreshAudioPills() {
-    const paint = (pill, enabled) => {
-      pill.bg.clear();
-      pill.bg.fillStyle(enabled ? 0x2e8b57 : 0x6f4b56, 0.94);
-      pill.bg.lineStyle(2.5, 0x3a2430, 1);
-      pill.bg.fillRoundedRect(-29, -15, 58, 30, 12);
-      pill.bg.strokeRoundedRect(-29, -15, 58, 30, 12);
-      if (!enabled) {
-        pill.bg.lineStyle(2.5, 0xffc08a, 0.95);
-        pill.bg.lineBetween(-22, 10, 22, -10);
-      }
-      pill.label.setAlpha(enabled ? 1 : 0.72);
-    };
-    paint(this.musicPill, this.audio ? this.audio.isMusicEnabled() : true);
-    paint(this.sfxPill, this.audio ? this.audio.isSfxEnabled() : true);
-  }
-
-  refreshCuisineSelection() {
-    const current = this.registry.get('preferredCuisine') || null;
-    for (const item of this.cuisineButtons) {
-      const selected = (item.opt === 'auto' && !current) || item.opt === current;
-      item.bg.clear();
-      item.bg.fillStyle(selected ? 0xffe066 : 0x4b303f, selected ? 0.98 : 0.85);
-      item.bg.lineStyle(selected ? 4 : 2.5, selected ? 0x3a2430 : 0x26141e, 1);
-      item.bg.fillCircle(0, 0, 24);
-      item.bg.strokeCircle(0, 0, 24);
-      item.btn.setScale(selected ? 1.1 : 1.0);
-    }
-  }
-
   applyCameraLayout() {
     const { width, height } = this.scale;
     const effectiveW = Math.min(width, height * CONFIG.MAX_DESKTOP_ASPECT);
     const zoom = Phaser.Math.Clamp(
       Math.min(effectiveW / CONFIG.BASE_VIEW_WIDTH, height / CONFIG.BASE_VIEW_HEIGHT),
-      0.5,
+      0.55,
       1.0
     );
     this.cameras.main.setZoom(zoom);
   }
 
-  layoutOverlay() {
-    const { width, height } = this.scale;
-    const safe = getSafeArea();
-    const maxPlayW = Math.min(width, height * CONFIG.MAX_DESKTOP_ASPECT);
-    const rightEdge = (width + maxPlayW) * 0.5 - safe.right;
-    const cx = width * 0.5;
-    const cy = height * 0.5;
-    const compact = width < 520 || height < 520;
-
-    this.dimRect.setPosition(cx, cy).setSize(width, height);
-
-    const cardW = Math.min(480, width - 36);
-    const cardH = compact ? 340 : 370;
-    this.cardBg.clear();
-    this.cardBg.fillStyle(0x2a1822, 0.48);
-    this.cardBg.lineStyle(4, 0xffe066, 0.25);
-    this.cardBg.fillRoundedRect(cx - cardW * 0.5, cy - cardH * 0.5, cardW, cardH, 30);
-    this.cardBg.strokeRoundedRect(cx - cardW * 0.5, cy - cardH * 0.5, cardW, cardH, 30);
-
-    const titleSize = Math.round(Phaser.Math.Clamp(width * 0.085, 38, 66));
-    this.titleText.setFontSize(`${titleSize}px`).setPosition(cx, cy - (compact ? 112 : 122));
-    this.statsText.setPosition(cx, cy - (compact ? 64 : 68));
-    this.cuisineLabel.setPosition(cx, cy - 26);
-
-    const rowScale = Math.min(1, (cardW - 36) / 412);
-    this.cuisineRow.setPosition(cx, cy + 16).setScale(rowScale);
-    this.playBtn.setPosition(cx, cy + (compact ? 98 : 106)).setScale(compact ? 0.9 : 1);
-
-    this.sfxPill.container.setPosition(rightEdge - 46, safe.top + 30);
-    this.musicPill.container.setPosition(rightEdge - 112, safe.top + 30);
-
-    this.hintText
-      .setFontSize(compact ? '12px' : '15px')
-      .setPosition(cx, height - safe.bottom - 20);
-  }
-
-  handleResize() {
-    this.applyCameraLayout();
-    this.layoutOverlay();
-  }
-
-  async startGame() {
-    const preferredCuisine = this.registry.get('preferredCuisine') || null;
-    try {
-      const localArt = makeChef('player_local', preferredCuisine || undefined);
-      await loadSvgDataUrlTexture(this, 'chef_player_local', localArt.url, true);
-    } catch (err) {
-      console.warn('[MenuScene] Could not rebuild player texture:', err);
-    }
-    this.scene.start('GameScene', { localId: 'player_local', preferredCuisine });
-  }
-
   syncDemoViews() {
     const state = this.demoSession.state;
 
-    // Ingredients
     const ingIds = new Set();
     for (const ing of state.ingredients) {
       ingIds.add(ing.id);
@@ -401,7 +120,6 @@ export class MenuScene extends Phaser.Scene {
       }
     }
 
-    // Power-ups
     const puIds = new Set();
     for (const pu of state.powerups) {
       puIds.add(pu.id);
@@ -422,7 +140,6 @@ export class MenuScene extends Phaser.Scene {
       }
     }
 
-    // Fire patches
     const fIds = new Set();
     for (const fp of state.firePatches) {
       fIds.add(fp.id);
@@ -444,7 +161,6 @@ export class MenuScene extends Phaser.Scene {
       }
     }
 
-    // Chefs
     const baseChefScale = CONFIG.CHEF_DISPLAY_SIZE / CONFIG.CHEF_SVG_SIZE;
     for (const chef of state.chefs) {
       let v = this.demoChefs.get(chef.id);
@@ -491,10 +207,20 @@ export class MenuScene extends Phaser.Scene {
     }
     this.syncDemoViews();
 
-    // Gentle drift camera over the live kitchen arena
-    this.camFocusAngle += dt * 0.14;
-    const cx = CONFIG.ARENA_WIDTH * 0.5 + Math.cos(this.camFocusAngle) * 280;
-    const cy = CONFIG.ARENA_HEIGHT * 0.5 + Math.sin(this.camFocusAngle * 0.8) * 190;
-    this.cameras.main.centerOn(cx, cy);
+    // Smoothly track the live leader so battling chefs stay visible behind the menu
+    const ranking = this.demoSession.getLeaderboard();
+    const focus = ranking.find((c) => c.alive);
+    if (focus) {
+      const cam = this.cameras.main;
+      const targetX = focus.x - cam.width * 0.5;
+      const targetY = focus.y - cam.height * 0.5;
+      cam.scrollX += (targetX - cam.scrollX) * 0.04;
+      cam.scrollY += (targetY - cam.scrollY) * 0.04;
+    } else {
+      this.camFocusAngle += dt * 0.14;
+      const cx = CONFIG.ARENA_WIDTH * 0.5 + Math.cos(this.camFocusAngle) * 200;
+      const cy = CONFIG.ARENA_HEIGHT * 0.5 + Math.sin(this.camFocusAngle * 0.8) * 140;
+      this.cameras.main.centerOn(cx, cy);
+    }
   }
 }
