@@ -21,8 +21,10 @@
 
 ## Milestone 3 — Progression, Retention, Leaderboards & Multiplayer
 - [x] Phase A1: Pure `cosmetics.js`, `progression.js` (XP/levels/titles, Flow-State bot scaling, Weekly Kitchen Special, 7-day streak + Streak Shield, Welcome Gift, quests, achievements, free Bonus Chest), `playgama-bridge-config.json` declarations, Spicy Crit hits, Lucky Mystery ingredients, match telemetry metrics. Passed all invariants.
-- [ ] Phase A2–A3: Bridge adapter (`leaderboards`, `dailyRewards`, `tasks`, `achievements`), `profileService.js`, `GameScene` cosmetic/crit/lucky visuals, `MenuUIScene` hub modals, `UIScene` post-match rewards cascade.
-- [ ] Phase B (Live Multiplayer) & Phase C (SaaS Leaderboards) pending `saas.publicToken`.
+- [x] Phase A2: Playgama Bridge v2.5.3 wrappers (`leaderboards`, `dailyRewards`, `tasks`, `achievements`, `getServerTimeUtc`) in `src/net/bridge.js` + `src/net/profileService.js` (Bridge Storage only, zero `localStorage`, single batched startup read).
+- [x] Phase A3: `GameScene` cosmetics (pan finish, ring color, splat tint, `Lv.X` badge), Spicy Crit VFX, Lucky Mystery sparkling drops, `MenuUIScene` hub (`GIFTS`, `QUESTS`, `STYLE`/Mastery, `RANKS` with All/Today/Week/Month tabs or offline Personal Bests & History, Zeigarnik closest-quest strip, Weekly Special, explicit `X` close buttons), `UIScene` animated Post-Match Rewards Cascade + tap-to-open Free Bonus Chest + Rival indicator. Caught & fixed Phaser 4 missing `tweens.fromTo`.
+- [ ] Live browser smoke test pending user refresh at `http://127.0.0.1:5173/`.
+- [ ] Phase B (Live Multiplayer) & Phase C (Live SaaS Leaderboards, Ads, i18n, Telemetry, Release) pending `saas.publicToken`.
 
 ## Milestone 4 — Playgama Integration & Telemetry
 - [ ] Pending Milestone 3.

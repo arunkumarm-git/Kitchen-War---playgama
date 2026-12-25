@@ -2,6 +2,7 @@ import Phaser from 'phaser';
 import { CONFIG } from '../config.js';
 import { MATCH_PHASE, OBSTACLE_TYPES, SIM_EVENT } from '../game/constants.js';
 import { distSq, getPanReach, getPanWorldPose } from '../game/collision.js';
+import { getCosmeticById } from '../game/cosmetics.js';
 import { createOfflineSession } from '../net/session.js';
 
 const POWERUP_COLORS = {
@@ -53,10 +54,20 @@ export class GameScene extends Phaser.Scene {
   }
 
   create() {
+    this.profileService = this.registry.get('profileService') || null;
+    const profile = this.profileService?.profile || null;
+    this.localCosmetics = {
+      pan: getCosmeticById('pan', profile?.equipped?.pan || 'iron'),
+      ring: getCosmeticById('ring', profile?.equipped?.ring || 'sunbeam'),
+      splat: getCosmeticById('splat', profile?.equipped?.splat || 'classic'),
+    };
+    this.localLevel = this.profileService ? this.profileService.getLevelInfo().level : 1;
+
     this.session = createOfflineSession({
       localId: this.localId,
       localName: 'You',
       preferredCuisine: this.preferredCuisine,
+      botSkillFactor: this.profileService ? this.profileService.getBotSkillFactor() : 1.0,
     });
     this.cameras.main.setBackgroundColor(CONFIG.HUD_BG_COLOR);
 
@@ -411,7 +422,7 @@ export class GameScene extends Phaser.Scene {
 
     const ring = this.add.graphics().setDepth(CONFIG.CHEF_DEPTH - 3);
     if (isLocal) {
-      ring.lineStyle(5, CONFIG.RING_COLOR, 0.95);
+      ring.lineStyle(5, this.localCosmetics?.ring?.color || CONFIG.RING_COLOR, 0.95);
       ring.strokeCircle(0, 0, CONFIG.CHEF_RADIUS + 14);
     } else {
       ring.setVisible(false);
@@ -445,7 +456,9 @@ export class GameScene extends Phaser.Scene {
       )
       .setDepth(CONFIG.PAN_DEPTH);
 
-    const labelStr = chef.isBot ? `${chef.name} [BOT]` : chef.name;
+    const labelStr = chef.isBot
+      ? `${chef.name} [BOT]`
+      : `Lv.${this.localLevel || 1} ${chef.name}`;
     const label = this.add
       .text(chef.x, chef.y - 54, labelStr, {
         fontFamily: 'Trebuchet MS, Segoe UI, system-ui, sans-serif',
@@ -483,7 +496,7 @@ export class GameScene extends Phaser.Scene {
     });
   }
 
-  spawnSplat(x, y, big = false) {
+  spawnSplat(x, y, big = false, fromLocal = false) {
     const key = Math.random() < 0.55 ? 'splat_tomato' : 'splat_sauce';
     const sprite = this.add
       .image(x, y, key)
@@ -491,6 +504,9 @@ export class GameScene extends Phaser.Scene {
       .setRotation(Math.random() * Math.PI * 2)
       .setAlpha(0.88)
       .setDepth(2);
+    if (fromLocal && this.localCosmetics?.splat?.tint) {
+      sprite.setTint(this.localCosmetics.splat.tint).setTintMode(Phaser.TintModes.MULTIPLY);
+    }
 
     this.splats.push({ sprite, age: 0 });
     while (this.splats.length > CONFIG.MAX_SPLATS) {
@@ -565,14 +581,10 @@ export class GameScene extends Phaser.Scene {
           break;
         case SIM_EVENT.INGREDIENT_COLLECTED:
           if (ev.chefId === this.localId) {
-            if (this.audio) this.audio.play('collect');
-            this.spawnPopup(
-              ev.x,
-              ev.y - 16,
-              `+${ev.points}`,
-              ev.isGolden ? '#ffd54f' : '#ffffff',
-              ev.isGolden ? 24 : 18
-            );
+            if (this.audio) this.audio.play(ev.isLucky ? 'powerup' : 'collect');
+            const msg = ev.isLucky ? `+${ev.points} LUCKY!` : `+${ev.points}`;
+            const col = ev.isLucky ? '#80deea' : ev.isGolden ? '#ffd54f' : '#ffffff';
+            this.spawnPopup(ev.x, ev.y - 16, msg, col, ev.isLucky ? 26 : ev.isGolden ? 24 : 18);
           }
           break;
         case SIM_EVENT.POWERUP_COLLECTED: {
@@ -597,22 +609,27 @@ export class GameScene extends Phaser.Scene {
             this.cameras.main.shake(90, 0.003);
           }
           break;
-        case SIM_EVENT.HIT:
-          this.spawnHitFx(ev.x, ev.y, 0.3);
-          this.spawnSplat(ev.x, ev.y, false);
+        case SIM_EVENT.HIT: {
+          const isCrit = !!ev.crit;
+          this.spawnHitFx(ev.x, ev.y, isCrit ? 0.44 : 0.3, isCrit ? 0xffd54f : null);
+          this.spawnSplat(ev.x, ev.y, isCrit, ev.attackerId === this.localId);
           if (this.audio) this.audio.play('hit', ev.x, ev.y);
           if (ev.attackerId === this.localId || ev.victimId === this.localId) {
-            this.hitstopTimer = Math.max(this.hitstopTimer, CONFIG.HITSTOP_HIT_SEC);
-            this.cameras.main.shake(CONFIG.SHAKE_HIT_MS, CONFIG.SHAKE_HIT_INTENSITY);
+            this.hitstopTimer = Math.max(this.hitstopTimer, isCrit ? 0.04 : CONFIG.HITSTOP_HIT_SEC);
+            this.cameras.main.shake(
+              isCrit ? 155 : CONFIG.SHAKE_HIT_MS,
+              isCrit ? 0.007 : CONFIG.SHAKE_HIT_INTENSITY
+            );
             this.spawnPopup(
               ev.x,
-              ev.y - 18,
-              `-${ev.damage}`,
-              ev.victimId === this.localId ? '#ff5252' : '#ffe066',
-              21
+              ev.y - 22,
+              isCrit ? `CRIT -${ev.damage}!` : `-${ev.damage}`,
+              ev.victimId === this.localId ? '#ff5252' : isCrit ? '#ffd54f' : '#ffe066',
+              isCrit ? 26 : 21
             );
           }
           break;
+        }
         case SIM_EVENT.STOVE_HIT:
           this.spawnHitFx(ev.x, ev.y, 0.24, 0xff7043);
           if (this.audio) this.audio.play('fire', ev.x, ev.y);
@@ -628,7 +645,7 @@ export class GameScene extends Phaser.Scene {
           break;
         case SIM_EVENT.DEFEAT:
           this.spawnHitFx(ev.x, ev.y, 0.56);
-          this.spawnSplat(ev.x, ev.y, true);
+          this.spawnSplat(ev.x, ev.y, true, ev.attackerId === this.localId);
           if (this.audio) this.audio.play('defeat', ev.x, ev.y);
           if (ev.attackerId === this.localId) {
             this.hitstopTimer = Math.max(this.hitstopTimer, CONFIG.HITSTOP_DEFEAT_SEC);
@@ -652,10 +669,22 @@ export class GameScene extends Phaser.Scene {
           if (this.audio) {
             this.audio.play(ev.winnerId === this.localId ? 'win' : 'lose');
           }
+          const myRank = ev.ranking.findIndex((r) => r.id === this.localId) + 1;
           this.events.emit('hud:round_over', {
             winnerId: ev.winnerId,
             ranking: ev.ranking,
             localScore: localChef ? localChef.score : 0,
+            matchResult: {
+              score: localChef ? localChef.score : 0,
+              kills: localChef ? localChef.kills : 0,
+              rank: myRank > 0 ? myRank : 8,
+              ingredients: localChef ? localChef.totalIngredientsPicked : 0,
+              powerups: localChef ? localChef.powerupsPicked : 0,
+              rushScore: localChef ? localChef.rushScore : 0,
+              maxPanScale: localChef ? localChef.maxPanScale : 1,
+              luckyCount: localChef ? localChef.luckyPicked : 0,
+              cuisine: this.preferredCuisine || null,
+            },
           });
           break;
         }
@@ -735,7 +764,13 @@ export class GameScene extends Phaser.Scene {
           .setDisplaySize(CONFIG.INGREDIENT_DISPLAY_SIZE, CONFIG.INGREDIENT_DISPLAY_SIZE)
           .setDepth(5);
         let halo = null;
-        if (ing.isGolden) {
+        if (ing.isLucky) {
+          halo = this.add.graphics().setDepth(4);
+          halo.fillStyle(0x80deea, 0.42);
+          halo.fillCircle(0, 0, 32);
+          halo.lineStyle(3.5, 0xffd54f, 1);
+          halo.strokeCircle(0, 0, 32);
+        } else if (ing.isGolden) {
           halo = this.add.graphics().setDepth(4);
           halo.fillStyle(CONFIG.RUSH_GOLD_COLOR, 0.35);
           halo.fillCircle(0, 0, 29);
@@ -855,7 +890,7 @@ export class GameScene extends Phaser.Scene {
         view.aura.strokeCircle(chef.x, chef.y, CONFIG.CHEF_RADIUS + 18 + Math.sin(elapsed * 14) * 3);
       }
 
-      // Pan pose + giant pan tint
+      // Pan pose + Giant Pan / equipped cosmetic pan finish tint
       const pose = getPanWorldPose(chef);
       view.pan
         .setPosition(pose.pivotX, pose.pivotY)
@@ -863,6 +898,8 @@ export class GameScene extends Phaser.Scene {
         .setScale(pose.scale);
       if (chef.giantPanTimer > 0) {
         view.pan.setTint(0xffe082).setTintMode(Phaser.TintModes.MULTIPLY);
+      } else if (chef.id === this.localId && this.localCosmetics?.pan?.tint) {
+        view.pan.setTint(this.localCosmetics.pan.tint).setTintMode(Phaser.TintModes.MULTIPLY);
       } else {
         view.pan.clearTint().setTintMode(Phaser.TintModes.MULTIPLY);
       }

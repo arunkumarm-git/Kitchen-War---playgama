@@ -1,7 +1,7 @@
 import Phaser from 'phaser';
 import { CONFIG } from '../config.js';
 import { MATCH_PHASE } from '../game/constants.js';
-import { getSafeArea, isTouchDevice, storageSet } from '../net/bridge.js';
+import { getSafeArea, isTouchDevice } from '../net/bridge.js';
 
 const FONT = 'Trebuchet MS, Segoe UI, system-ui, sans-serif';
 
@@ -26,14 +26,16 @@ export class UIScene extends Phaser.Scene {
     this.localId = 'player_local';
     this.gameScene = null;
     this.audio = null;
+    this.profileService = null;
     this.touchEnabled = false;
     this.hudThrottle = 0;
 
-    // Multi-touch joystick state
     this.joyPointerId = null;
     this.joyOrigin = { x: 0, y: 0 };
     this.swingPointerId = null;
     this.onboardingDismissed = false;
+    this.pendingChest = null;
+    this.chestOpened = false;
   }
 
   init(data) {
@@ -43,13 +45,14 @@ export class UIScene extends Phaser.Scene {
   create() {
     this.gameScene = this.scene.get('GameScene');
     this.audio = this.registry.get('audio') || null;
+    this.profileService = this.registry.get('profileService') || null;
     this.touchEnabled = isTouchDevice();
     this.onboardingDismissed = false;
     this.joyPointerId = null;
     this.swingPointerId = null;
 
     if (this.touchEnabled) {
-      this.input.addPointer(2); // allow simultaneous joystick + swing thumbs
+      this.input.addPointer(2);
     }
 
     this.buildHud();
@@ -62,7 +65,6 @@ export class UIScene extends Phaser.Scene {
     }
     this.layoutAll();
 
-    // Subscribe to clean GameScene events
     this.gameScene.events.on('hud:countdown', this.showCountdown, this);
     this.gameScene.events.on('hud:rush', this.showRushBanner, this);
     this.gameScene.events.on('hud:streak', this.showStreakBanner, this);
@@ -81,7 +83,6 @@ export class UIScene extends Phaser.Scene {
       }
     });
 
-    // Show starting countdown beat if active
     const st = this.gameScene.session?.state;
     if (st && st.phase === MATCH_PHASE.COUNTDOWN) {
       this.showCountdown(st.countdownBeat);
@@ -104,6 +105,7 @@ export class UIScene extends Phaser.Scene {
     this.hpText = this.add.text(0, 0, '100', { ...label, fontSize: '14px' }).setOrigin(0.5);
     this.scoreText = this.add.text(0, 0, 'Score: 0', { ...label, fontSize: '21px', color: '#ffe066' });
     this.metaText = this.add.text(0, 0, 'Pan: 100%  •  KO: 0', { ...label, fontSize: '14px', color: '#ffd9b3' });
+    this.rivalText = this.add.text(0, 0, '', { ...label, fontSize: '12px', color: '#80deea' });
 
     this.clockBg = this.add.graphics();
     this.clockText = this.add.text(0, 0, '3:00', { ...label, fontSize: '26px', color: '#ffffff' }).setOrigin(0.5);
@@ -112,7 +114,6 @@ export class UIScene extends Phaser.Scene {
     this.lbCrown = this.add.image(0, 0, 'ui_crown').setDisplaySize(18, 18);
     this.lbText = this.add.text(0, 0, '', { ...label, fontSize: '14px', lineSpacing: 5 }).setOrigin(1, 0);
 
-    // Top-right toggle pills (zero emoji)
     this.musicBtn = this.createPill('BGM', 52, () => {
       if (!this.audio) return;
       this.audio.unlock();
@@ -137,7 +138,6 @@ export class UIScene extends Phaser.Scene {
     });
     this.refreshPills();
 
-    // Active buff icon chips (below top-left HUD panel)
     this.buffContainer = this.add.container(0, 0);
     this.buffChips = [];
     const shieldChip = this.add.container(0, 0).setVisible(false);
@@ -160,7 +160,6 @@ export class UIScene extends Phaser.Scene {
       this.buffChips.push({ key: def.key, isBool: false, max: def.max, color: def.color, container: c, arc });
     }
 
-    // Brief non-text-wall onboarding hint (Playgama 3.1.3 & 1.4.7)
     const hintCopy = this.touchEnabled
       ? 'Drag left thumb  •  Tap SWING'
       : 'Move mouse / WASD  •  Click or Space';
@@ -223,8 +222,7 @@ export class UIScene extends Phaser.Scene {
   buildCrownArrow() {
     this.crownArrow = this.add.container(0, 0).setVisible(false);
     const tri = this.add.graphics();
-    tri.fillStyle(0xffe066, 0.95);
-    tri.lineStyle(3, 0x3a2430, 1);
+    tri.fillStyle(0xffe066, 0.95).lineStyle(3, 0x3a2430, 1);
     tri.beginPath();
     tri.moveTo(22, 0);
     tri.lineTo(4, -10);
@@ -263,48 +261,92 @@ export class UIScene extends Phaser.Scene {
   }
 
   buildRoundOverModal() {
-    this.modalDim = this.add.rectangle(0, 0, 100, 100, 0x24141d, 0.74).setVisible(false);
+    this.modalDim = this.add.rectangle(0, 0, 100, 100, 0x24141d, 0.78).setInteractive().setVisible(false);
     this.modal = this.add.container(0, 0).setVisible(false);
-    this.modalCard = this.add.graphics();
-    this.modalCard.fillStyle(0xf3dfc0, 1);
-    this.modalCard.lineStyle(6, 0x3a2430, 1);
-    this.modalCard.fillRoundedRect(-210, -180, 420, 368, 26);
-    this.modalCard.strokeRoundedRect(-210, -180, 420, 368, 26);
-    const crown = this.add.image(0, -158, 'ui_crown').setScale(0.32);
+
+    const card = this.add.graphics();
+    card.fillStyle(0xf3dfc0, 1).lineStyle(6, 0x3a2430, 1);
+    card.fillRoundedRect(-240, -214, 480, 428, 26).strokeRoundedRect(-240, -214, 480, 428, 26);
+
+    const crown = this.add.image(0, -186, 'ui_crown').setScale(0.28);
     this.modalTitle = this.add
-      .text(0, -104, 'Round Over!', {
+      .text(0, -142, 'Round Over!', {
         fontFamily: FONT,
-        fontSize: '36px',
+        fontSize: '32px',
         fontStyle: 'bold',
-        color: '#ffe066',
+        color: '#ff8a34',
         stroke: '#3a2430',
         strokeThickness: 7,
       })
       .setOrigin(0.5);
+
     this.modalBest = this.add
-      .text(0, -64, '', {
+      .text(0, -108, '', {
         fontFamily: FONT,
-        fontSize: '18px',
+        fontSize: '15px',
         fontStyle: 'bold',
         color: '#2e8b57',
       })
       .setOrigin(0.5);
+
+    // Compact Top 5 table
     this.modalSub = this.add
-      .text(0, -32, '', {
+      .text(0, -90, '', {
         fontFamily: FONT,
-        fontSize: '17px',
+        fontSize: '14px',
         fontStyle: 'bold',
-        color: '#fff8ec',
-        stroke: '#3a2430',
-        strokeThickness: 4,
+        color: '#3a2430',
         align: 'center',
-        lineSpacing: 7,
+        lineSpacing: 4,
       })
       .setOrigin(0.5, 0);
 
-    const playAgain = this.add.image(-92, 140, 'ui_button').setScale(0.46).setInteractive({ useHandCursor: true });
+    // Post-match XP bar + breakdown
+    this.modalXpText = this.add
+      .text(0, 26, '', {
+        fontFamily: FONT,
+        fontSize: '13px',
+        fontStyle: 'bold',
+        color: '#3a2430',
+      })
+      .setOrigin(0.5);
+    this.modalXpBg = this.add.graphics();
+    this.modalXpFill = this.add.graphics();
+
+    // Free Tap-to-Open Bonus Chest (variable-ratio, non-gambling)
+    this.chestBtn = this.add.container(0, 82);
+    this.chestBg = this.add.graphics();
+    this.chestLabel = this.add
+      .text(0, 0, 'TAP TO OPEN FREE BONUS CHEST', {
+        fontFamily: FONT,
+        fontSize: '13px',
+        fontStyle: 'bold',
+        color: '#fff8ec',
+        stroke: '#3a2430',
+        strokeThickness: 3,
+      })
+      .setOrigin(0.5);
+    const chestHit = this.add.rectangle(0, 0, 340, 38, 0x000000, 0).setInteractive({ useHandCursor: true });
+    chestHit.on('pointerdown', (p, lx, ly, ev) => {
+      ev.stopPropagation();
+      this.openBonusChest();
+    });
+    this.chestBtn.add([this.chestBg, this.chestLabel, chestHit]);
+
+    // Zeigarnik next-quest teaser + achievements
+    this.modalQuestText = this.add
+      .text(0, 122, '', {
+        fontFamily: FONT,
+        fontSize: '12px',
+        fontStyle: 'bold',
+        color: '#5d4037',
+        align: 'center',
+      })
+      .setOrigin(0.5);
+
+    const playAgain = this.add.image(-96, 174, 'ui_button').setScale(0.46).setInteractive({ useHandCursor: true });
     const playTxt = this.add
-      .text(-92, 137, 'Play Again', {
+      .text(-96, 171, 'Play Again', {
         fontFamily: FONT,
         fontSize: '20px',
         fontStyle: 'bold',
@@ -314,9 +356,9 @@ export class UIScene extends Phaser.Scene {
       })
       .setOrigin(0.5);
 
-    const menuBtn = this.add.image(96, 140, 'ui_button').setScale(0.42).setTint(0xc28a5c).setInteractive({ useHandCursor: true });
+    const menuBtn = this.add.image(98, 174, 'ui_button').setScale(0.42).setTint(0xc28a5c).setInteractive({ useHandCursor: true });
     const menuTxt = this.add
-      .text(96, 137, 'Menu', {
+      .text(98, 171, 'Menu', {
         fontFamily: FONT,
         fontSize: '20px',
         fontStyle: 'bold',
@@ -346,16 +388,39 @@ export class UIScene extends Phaser.Scene {
     });
 
     this.modal.add([
-      this.modalCard,
+      card,
       crown,
       this.modalTitle,
       this.modalBest,
       this.modalSub,
+      this.modalXpText,
+      this.modalXpBg,
+      this.modalXpFill,
+      this.chestBtn,
+      this.modalQuestText,
       playAgain,
       playTxt,
       menuBtn,
       menuTxt,
     ]);
+  }
+
+  openBonusChest() {
+    if (this.chestOpened || !this.pendingChest) return;
+    this.chestOpened = true;
+    if (this.audio) {
+      this.audio.unlock();
+      this.audio.play('powerup');
+    }
+    const c = this.pendingChest;
+    this.chestBg.clear().fillStyle(0x2e8b57, 1).lineStyle(3, 0x3a2430, 1);
+    this.chestBg.fillRoundedRect(-186, -19, 372, 38, 12).strokeRoundedRect(-186, -19, 372, 38, 12);
+    const bonusStr = c.cosmetic
+      ? `CHEST: +${c.coins}C, +${c.xp}XP + ${c.cosmetic.name.toUpperCase()}!`
+      : `CHEST: +${c.coins} COINS  •  +${c.xp} XP!`;
+    this.chestLabel.setText(bonusStr);
+    this.chestBtn.setScale(1.12);
+    this.tweens.add({ targets: this.chestBtn, scale: 1, duration: 240, ease: 'Back.easeOut' });
   }
 
   buildTouchControls() {
@@ -431,7 +496,6 @@ export class UIScene extends Phaser.Scene {
     const pad = 12;
     const compact = width < 600;
 
-    // Max 2:1 desktop framing so ultrawide monitors keep tight HUD symmetry
     const maxPlayW = Math.min(width, height * CONFIG.MAX_DESKTOP_ASPECT);
     const left = (width - maxPlayW) * 0.5 + safe.left + pad;
     const right = (width + maxPlayW) * 0.5 - safe.right - pad;
@@ -439,39 +503,32 @@ export class UIScene extends Phaser.Scene {
     const bottom = height - safe.bottom - pad;
 
     const barScale = compact ? 0.48 : Math.min(0.68, Math.max(0.52, maxPlayW / 1850));
-    const panelW = Math.max(compact ? 174 : 206, 320 * barScale + 22);
-    const panelH = compact ? 84 : 92;
+    const panelW = Math.max(compact ? 174 : 210, 320 * barScale + 22);
+    const panelH = compact ? 98 : 106;
 
     this.panelBg.clear();
-    this.panelBg.fillStyle(0x2a1822, 0.78);
-    this.panelBg.lineStyle(3, 0x3a2430, 1);
-    this.panelBg.fillRoundedRect(left, top, panelW, panelH, 14);
-    this.panelBg.strokeRoundedRect(left, top, panelW, panelH, 14);
+    this.panelBg.fillStyle(0x2a1822, 0.78).lineStyle(3, 0x3a2430, 1);
+    this.panelBg.fillRoundedRect(left, top, panelW, panelH, 14).strokeRoundedRect(left, top, panelW, panelH, 14);
 
     this.hpBack.setPosition(left + 11, top + 22).setScale(barScale);
     this.hpFill.setPosition(left + 11 + 12 * barScale, top + 22).setScale(barScale);
     this.hpText.setPosition(left + 11 + 160 * barScale, top + 22);
     this.scoreText.setFontSize(compact ? '17px' : '21px').setPosition(left + 12, top + 38);
-    this.metaText.setFontSize(compact ? '12px' : '14px').setPosition(left + 12, top + (compact ? 62 : 66));
+    this.metaText.setFontSize(compact ? '12px' : '14px').setPosition(left + 12, top + (compact ? 62 : 65));
+    this.rivalText.setPosition(left + 12, top + (compact ? 80 : 84));
 
     this.buffContainer.setPosition(left + 22, top + panelH + 28);
 
-    // Clock top-center
     this.clockBg.clear();
-    this.clockBg.fillStyle(0x2a1822, 0.78);
-    this.clockBg.lineStyle(3, 0x3a2430, 1);
-    this.clockBg.fillRoundedRect(width * 0.5 - 52, top, 104, 42, 14);
-    this.clockBg.strokeRoundedRect(width * 0.5 - 52, top, 104, 42, 14);
+    this.clockBg.fillStyle(0x2a1822, 0.78).lineStyle(3, 0x3a2430, 1);
+    this.clockBg.fillRoundedRect(width * 0.5 - 52, top, 104, 42, 14).strokeRoundedRect(width * 0.5 - 52, top, 104, 42, 14);
     this.clockText.setPosition(width * 0.5, top + 21);
 
-    // Leaderboard top-right
     const lbW = compact ? 156 : 196;
     const lbH = compact ? 116 : 132;
     this.lbBg.clear();
-    this.lbBg.fillStyle(0x2a1822, 0.78);
-    this.lbBg.lineStyle(3, 0x3a2430, 1);
-    this.lbBg.fillRoundedRect(right - lbW, top, lbW, lbH, 14);
-    this.lbBg.strokeRoundedRect(right - lbW, top, lbW, lbH, 14);
+    this.lbBg.fillStyle(0x2a1822, 0.78).lineStyle(3, 0x3a2430, 1);
+    this.lbBg.fillRoundedRect(right - lbW, top, lbW, lbH, 14).strokeRoundedRect(right - lbW, top, lbW, lbH, 14);
     this.lbCrown.setPosition(right - lbW + 16, top + 16);
     this.lbText.setFontSize(compact ? '12px' : '14px').setPosition(right - 10, top + 8);
 
@@ -479,23 +536,19 @@ export class UIScene extends Phaser.Scene {
     this.sfxBtn.container.setPosition(right - 92, top + lbH + 20);
     this.musicBtn.container.setPosition(right - 150, top + lbH + 20);
 
-    // Banners
     this.countdownText.setPosition(width * 0.5, height * 0.42);
     this.bannerText.setPosition(width * 0.5, top + 74);
     this.respawnText.setPosition(width * 0.5, height * 0.5);
     this.onboardingText.setPosition(width * 0.5, this.touchEnabled ? bottom - 150 : bottom - 18);
 
-    // Modal (uniformly scales entire card + text + buttons to fit even 320px phones)
-    const modalScale = Math.min(1, (width - 28) / 420, (height - 28) / 380);
+    const modalScale = Math.min(1, (width - 24) / 480, (height - 24) / 428);
     this.modalDim.setPosition(width * 0.5, height * 0.5).setSize(width, height);
     this.modal.setPosition(width * 0.5, height * 0.5).setScale(modalScale);
 
-    // Minimap layout
     this.minimapSize = compact || this.touchEnabled ? CONFIG.MINIMAP_SIZE_MOBILE : CONFIG.MINIMAP_SIZE_DESKTOP;
     this.minimapX = this.touchEnabled ? left : right - this.minimapSize;
     this.minimapY = this.touchEnabled ? top + panelH + 62 : bottom - this.minimapSize;
 
-    // Touch controls layout
     if (this.touchEnabled && this.joyBase) {
       this.defaultJoyX = left + CONFIG.TOUCH_JOYSTICK_RADIUS + 20;
       this.defaultJoyY = bottom - CONFIG.TOUCH_JOYSTICK_RADIUS - 20;
@@ -563,37 +616,85 @@ export class UIScene extends Phaser.Scene {
     this.onboardingText.setVisible(true).setAlpha(1);
   }
 
-  showRoundOver({ winnerId, ranking, localScore }) {
+  showRoundOver({ winnerId, ranking, localScore, matchResult }) {
     const winner = ranking[0];
     const won = winnerId === this.localId;
-    const stats = this.registry.get('stats') || { bestScore: 0, totalWins: 0, matchesPlayed: 0 };
-    const isNewBest = localScore > stats.bestScore;
-    stats.bestScore = Math.max(stats.bestScore, localScore);
-    if (won) stats.totalWins += 1;
-    stats.matchesPlayed += 1;
-    this.registry.set('stats', stats);
 
-    // Single batched Playgama Bridge Storage write on round completion
-    storageSet(
-      [
-        CONFIG.STORAGE_KEYS.BEST_SCORE,
-        CONFIG.STORAGE_KEYS.TOTAL_WINS,
-        CONFIG.STORAGE_KEYS.MATCHES_PLAYED,
-      ],
-      [stats.bestScore, stats.totalWins, stats.matchesPlayed]
-    );
+    let summary = null;
+    if (this.profileService) {
+      summary = this.profileService.recordMatch(
+        matchResult || {
+          score: localScore,
+          kills: 0,
+          rank: ranking.findIndex((r) => r.id === this.localId) + 1 || 8,
+        }
+      );
+      const stats = {
+        bestScore: this.profileService.profile.bestScore,
+        totalWins: this.profileService.profile.totalWins,
+        matchesPlayed: this.profileService.profile.matchesPlayed,
+      };
+      this.registry.set('stats', stats);
+    }
 
-    this.modalTitle.setText(won ? 'You Won!' : `${winner ? winner.name : 'Chef'} Wins!`);
+    this.modalTitle.setText(won ? 'YOU WON!' : `${winner ? winner.name : 'Chef'} WINS!`);
     this.modalBest.setText(
-      isNewBest
-        ? `NEW BEST: ${stats.bestScore}!`
-        : `Best: ${stats.bestScore}   •   Wins: ${stats.totalWins}`
+      summary?.isNewBest
+        ? `NEW BEST: ${this.profileService.profile.bestScore}!   •   +${summary.coinsEarned} COINS`
+        : summary
+        ? `Best: ${this.profileService.profile.bestScore}   •   +${summary.coinsEarned} COINS`
+        : `Score: ${localScore}`
     );
+
     const lines = ranking.slice(0, 5).map((r, i) => {
       const tag = r.isBot ? ' [BOT]' : ' (YOU)';
       return `${i + 1}. ${r.name}${tag} — ${r.score} pts (${r.kills} KO)`;
     });
     this.modalSub.setText(lines.join('\n'));
+
+    // Animated XP cascade
+    if (summary) {
+      const lv = summary.newLevelInfo;
+      const bonusNote = summary.xpBreakdown.welcomeBonusXp > 0
+        ? ' (2x Welcome!)'
+        : summary.specialActive
+        ? ` (+20% ${summary.specialName})`
+        : '';
+      this.modalXpText.setText(
+        `${summary.leveledUp ? 'LEVEL UP! ' : ''}LV ${lv.level} ${lv.title}  •  +${summary.xpBreakdown.totalXpEarned} XP${bonusNote}`
+      );
+      this.modalXpBg.clear().fillStyle(0x3a2430, 0.25).fillRoundedRect(-186, 42, 372, 14, 7);
+      const startW = Math.max(8, 372 * (summary.leveledUp ? 0 : summary.prevLevelInfo.progress));
+      const endW = Math.max(10, 372 * lv.progress);
+      const anim = { w: startW };
+      this.tweens.add({
+        targets: anim,
+        w: endW,
+        duration: 750,
+        ease: 'Quad.easeOut',
+        onUpdate: () => {
+          this.modalXpFill.clear().fillStyle(summary.leveledUp ? 0xffd54f : 0x5fd36b, 1).fillRoundedRect(-186, 42, anim.w, 14, 7);
+        },
+      });
+
+      this.pendingChest = summary.chest;
+      this.chestOpened = false;
+      this.chestBg.clear().fillStyle(0xff8a34, 1).lineStyle(3, 0x3a2430, 1);
+      this.chestBg.fillRoundedRect(-186, -19, 372, 38, 12).strokeRoundedRect(-186, -19, 372, 38, 12);
+      this.chestLabel.setText('TAP TO OPEN FREE BONUS CHEST');
+
+      const q = summary.closestQuest;
+      const achNote = summary.newAchievements.length > 0
+        ? `UNLOCKED: ${summary.newAchievements.map((a) => a.name).join(', ')}`
+        : '';
+      const qNote = q
+        ? q.completed
+          ? `Quest READY in Menu: ${q.label}!`
+          : `Next Quest: ${q.label} (${q.progress}/${q.target})`
+        : '';
+      this.modalQuestText.setText([achNote, qNote].filter(Boolean).join('\n'));
+    }
+
     this.modalDim.setVisible(true);
     this.modal.setVisible(true);
   }
@@ -607,10 +708,8 @@ export class UIScene extends Phaser.Scene {
     const scaleY = s / CONFIG.ARENA_HEIGHT;
 
     g.clear();
-    g.fillStyle(0x2a1822, 0.72);
-    g.lineStyle(2.5, 0x3a2430, 1);
-    g.fillRoundedRect(mx, my, s, s, 10);
-    g.strokeRoundedRect(mx, my, s, s, 10);
+    g.fillStyle(0x2a1822, 0.72).lineStyle(2.5, 0x3a2430, 1);
+    g.fillRoundedRect(mx, my, s, s, 10).strokeRoundedRect(mx, my, s, s, 10);
 
     for (const ob of state.obstacles) {
       g.fillStyle(ob.hazard ? 0xff7043 : ob.slowZone ? 0xe8622c : 0xc99255, ob.slowZone ? 0.55 : 0.75);
@@ -681,6 +780,8 @@ export class UIScene extends Phaser.Scene {
     if (!session) return;
     const state = session.state;
     const localChef = session.getChefById(this.localId);
+    const ranking = session.getLeaderboard();
+    const myRank = ranking.findIndex((c) => c.id === this.localId);
 
     if (localChef) {
       const ratio = Phaser.Math.Clamp(localChef.hp / localChef.maxHp, 0, 1);
@@ -689,6 +790,17 @@ export class UIScene extends Phaser.Scene {
       this.scoreText.setText(`Score: ${localChef.score}`);
       this.metaText.setText(`Pan: ${Math.round(localChef.panScale * 100)}%  •  KO: ${localChef.kills}`);
 
+      // Relatedness Rival tracker: show exact gap to the chef directly ahead of you!
+      if (myRank > 0 && ranking[myRank - 1]) {
+        const ahead = ranking[myRank - 1];
+        const gap = Math.max(1, ahead.score - localChef.score);
+        this.rivalText.setText(`Rival #${myRank}: ${ahead.name} (+${gap})`);
+      } else if (myRank === 0 && localChef.score > 0) {
+        this.rivalText.setText('Leading the kitchen!');
+      } else {
+        this.rivalText.setText('');
+      }
+
       if (!localChef.alive && state.phase === MATCH_PHASE.PLAYING) {
         this.respawnText.setText(`Respawning in ${Math.max(1, Math.ceil(localChef.respawnTimer))}...`);
         this.respawnText.setVisible(true);
@@ -696,7 +808,6 @@ export class UIScene extends Phaser.Scene {
         this.respawnText.setVisible(false);
       }
 
-      // Active buff icon chips
       let idx = 0;
       for (const chip of this.buffChips) {
         const active = chip.isBool ? localChef[chip.key] : localChef[chip.key] > 0;
@@ -715,7 +826,6 @@ export class UIScene extends Phaser.Scene {
         }
       }
 
-      // Touch swing cooldown arc
       if (this.touchEnabled && this.swingCdArc) {
         this.swingCdArc.clear();
         if (localChef.swingCooldown > 0) {
@@ -735,7 +845,6 @@ export class UIScene extends Phaser.Scene {
       }
     }
 
-    // Match clock urgency tint
     this.clockText.setText(formatClock(state.timeRemaining));
     if (state.timeRemaining <= 10 && state.phase === MATCH_PHASE.PLAYING) {
       this.clockText.setColor('#ff5252');
@@ -745,20 +854,16 @@ export class UIScene extends Phaser.Scene {
       this.clockText.setColor('#ffffff');
     }
 
-    // Leaderboard
-    const ranking = session.getLeaderboard();
     const lines = ranking.slice(0, 5).map((c, i) => {
       const prefix = c.id === this.localId ? '▸ ' : `${i + 1}. `;
       const nm = c.name.length > 10 ? c.name.slice(0, 9) + '…' : c.name;
       return `${prefix}${nm}: ${c.score}`;
     });
-    const myRank = ranking.findIndex((c) => c.id === this.localId);
     if (myRank >= 5 && localChef) {
       lines.push(`▸ #${myRank + 1} You: ${localChef.score}`);
     }
     this.lbText.setText(lines.join('\n'));
 
-    // Auto-hide onboarding once player moves & swings
     if (!this.onboardingDismissed && this.gameScene.hasMovedOnce && this.gameScene.hasSwungOnce) {
       this.onboardingDismissed = true;
       this.tweens.add({

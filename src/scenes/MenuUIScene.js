@@ -1,34 +1,59 @@
 import Phaser from 'phaser';
 import { CONFIG } from '../config.js';
 import { CUISINES, makeChef } from '../game/chef.js';
-import { storageSet, isTouchDevice, getSafeArea } from '../net/bridge.js';
+import { COSMETICS } from '../game/cosmetics.js';
+import {
+  ACHIEVEMENT_DEFS,
+  DAILY_REWARD_DEFS,
+  getCuisineMastery,
+} from '../game/progression.js';
+import {
+  getLeaderboardEntries,
+  getLeaderboardsType,
+  getSafeArea,
+  isTouchDevice,
+  showNativeLeaderboardPopup,
+  storageSet,
+} from '../net/bridge.js';
 import { loadSvgDataUrlTexture } from './BootScene.js';
 
 const FONT = 'Trebuchet MS, Segoe UI, system-ui, sans-serif';
 
 /**
- * Dedicated zoom=1, scroll=(0,0) overlay scene for the main menu.
- * Guarantees 1:1 exact pointer hit-testing for PLAY, chef style chips, and BGM/SFX toggles
- * at every screen size and aspect ratio.
+ * Dedicated zoom=1, scroll=(0,0) Menu overlay with full progression hub:
+ * - Chef Level / XP Bar / Coins / Weekly Special
+ * - Zeigarnik closest-quest progress strip
+ * - GIFTS (Welcome Gift + 7-Day Daily Streak w/ Streak Shield)
+ * - QUESTS (Daily / Weekly / Permanent + Achievements)
+ * - STYLE (Cosmetics: Pan Finish / Ring / Splat + Cuisine Mastery)
+ * - RANKS (Playgama SaaS Leaderboards w/ period tabs OR Local Bests & History)
+ * Zero emoji icons (Playgama 4.3.2); every modal has an explicit close X button (1.6.5).
  */
 export class MenuUIScene extends Phaser.Scene {
   constructor() {
     super({ key: 'MenuUIScene' });
     this.audio = null;
+    this.profileService = null;
     this.cuisineButtons = [];
     this.starting = false;
+    this.activeModalTab = null; // null | 'gifts' | 'quests' | 'style' | 'ranks'
+    this.activeStyleSlot = 'pan';
+    this.activeRankPeriod = 'permanent';
+    this.rankEntriesCache = null;
   }
 
   create() {
     this.starting = false;
     this.cuisineButtons = [];
+    this.activeModalTab = null;
     this.audio = this.registry.get('audio') || null;
+    this.profileService = this.registry.get('profileService') || null;
+
     if (this.audio) {
       this.audio.attachScene(this);
       this.audio.music(true);
     }
 
-    // Unlock audio on the very first tap/click/key anywhere in the menu
     this.input.on('pointerdown', () => {
       if (this.audio) this.audio.unlock();
     });
@@ -37,7 +62,9 @@ export class MenuUIScene extends Phaser.Scene {
     });
 
     this.buildOverlay();
+    this.buildHubModal();
     this.layoutOverlay();
+    this.refreshDynamicLabels();
 
     this.scale.on('resize', this.layoutOverlay, this);
     this.events.once('shutdown', () => {
@@ -50,10 +77,58 @@ export class MenuUIScene extends Phaser.Scene {
     this.dimRect = this.add.rectangle(0, 0, 100, 100, 0x26141e, 0.36);
     this.cardBg = this.add.graphics();
 
+    // Top-left Profile / Level / XP / Coins chip
+    this.profileChip = this.add.container(0, 0);
+    this.profileChipBg = this.add.graphics();
+    this.lvBadge = this.add.graphics();
+    this.lvText = this.add
+      .text(-84, -8, 'LV 1', { fontFamily: FONT, fontSize: '13px', fontStyle: 'bold', color: '#3a2430' })
+      .setOrigin(0.5);
+    this.titleRoleText = this.add
+      .text(-46, -18, 'Commis', {
+        fontFamily: FONT,
+        fontSize: '14px',
+        fontStyle: 'bold',
+        color: '#fff8ec',
+        stroke: '#3a2430',
+        strokeThickness: 4,
+      })
+      .setOrigin(0, 0.5);
+    this.xpBarBg = this.add.graphics();
+    this.xpBarFill = this.add.graphics();
+    this.coinsText = this.add
+      .text(-46, 12, '0 COINS', {
+        fontFamily: FONT,
+        fontSize: '12px',
+        fontStyle: 'bold',
+        color: '#ffe066',
+        stroke: '#3a2430',
+        strokeThickness: 3,
+      })
+      .setOrigin(0, 0.5);
+    this.specialText = this.add
+      .text(102, 12, '', {
+        fontFamily: FONT,
+        fontSize: '11px',
+        fontStyle: 'bold',
+        color: '#ffd54f',
+        stroke: '#3a2430',
+        strokeThickness: 3,
+      })
+      .setOrigin(1, 0.5);
+    const pHit = this.add.rectangle(0, 0, 224, 54, 0x000000, 0).setInteractive({ useHandCursor: true });
+    pHit.on('pointerdown', (p, lx, ly, ev) => {
+      ev.stopPropagation();
+      this.clickSfx();
+      this.openHub('quests');
+    });
+    this.profileChip.add([this.profileChipBg, this.lvBadge, this.lvText, this.titleRoleText, this.xpBarBg, this.xpBarFill, this.coinsText, this.specialText, pHit]);
+
+    // Center title card
     this.titleText = this.add
       .text(0, 0, CONFIG.GAME_TITLE.toUpperCase(), {
         fontFamily: FONT,
-        fontSize: '64px',
+        fontSize: '60px',
         fontStyle: 'bold',
         color: '#ff8a34',
         stroke: '#3a2430',
@@ -70,11 +145,10 @@ export class MenuUIScene extends Phaser.Scene {
       ease: 'Sine.easeInOut',
     });
 
-    const stats = this.registry.get('stats') || { bestScore: 0, totalWins: 0, matchesPlayed: 0 };
     this.statsText = this.add
-      .text(0, 0, `Best: ${stats.bestScore}   •   Wins: ${stats.totalWins}`, {
+      .text(0, 0, '', {
         fontFamily: FONT,
-        fontSize: '20px',
+        fontSize: '18px',
         fontStyle: 'bold',
         color: '#ffe066',
         stroke: '#3a2430',
@@ -85,7 +159,7 @@ export class MenuUIScene extends Phaser.Scene {
     this.cuisineLabel = this.add
       .text(0, 0, 'CHEF STYLE', {
         fontFamily: FONT,
-        fontSize: '13px',
+        fontSize: '12px',
         fontStyle: 'bold',
         color: '#f3dfc0',
         stroke: '#3a2430',
@@ -96,9 +170,9 @@ export class MenuUIScene extends Phaser.Scene {
     this.cuisineRow = this.add.container(0, 0);
     const options = ['auto', ...Object.keys(CUISINES)];
     options.forEach((opt, i) => {
-      const btn = this.add.container((i - (options.length - 1) / 2) * 58, 0);
+      const btn = this.add.container((i - (options.length - 1) / 2) * 56, 0);
       const bg = this.add.graphics();
-      const hit = this.add.circle(0, 0, 25, 0x000000, 0).setInteractive({ useHandCursor: true });
+      const hit = this.add.circle(0, 0, 24, 0x000000, 0).setInteractive({ useHandCursor: true });
 
       let visual;
       if (opt === 'auto') {
@@ -115,20 +189,18 @@ export class MenuUIScene extends Phaser.Scene {
       } else {
         visual = this.add
           .image(0, 0, `chef_icon_${opt}`)
-          .setDisplaySize(40, 40)
+          .setDisplaySize(38, 38)
           .setRotation(-Math.PI * 0.5);
       }
 
       hit.on('pointerdown', (p, lx, ly, ev) => {
         ev.stopPropagation();
-        if (this.audio) {
-          this.audio.unlock();
-          this.audio.play('button');
-        }
+        this.clickSfx();
         const nextCuisine = opt === 'auto' ? null : opt;
         this.registry.set('preferredCuisine', nextCuisine);
         storageSet([CONFIG.STORAGE_KEYS.PREFERRED_CUISINE], [nextCuisine || '']);
         this.refreshCuisineSelection();
+        this.refreshDynamicLabels();
       });
 
       btn.add([bg, visual, hit]);
@@ -137,33 +209,91 @@ export class MenuUIScene extends Phaser.Scene {
     });
     this.refreshCuisineSelection();
 
-    // Main PLAY button using ui_button.svg
+    // Main PLAY button
     this.playBtn = this.add.container(0, 0);
-    const pImg = this.add.image(0, 0, 'ui_button').setScale(0.68).setInteractive({ useHandCursor: true });
+    const pImg = this.add.image(0, 0, 'ui_button').setScale(0.64).setInteractive({ useHandCursor: true });
     const pTxt = this.add
       .text(0, -4, 'PLAY', {
         fontFamily: FONT,
-        fontSize: '34px',
+        fontSize: '32px',
         fontStyle: 'bold',
         color: '#fff8ec',
         stroke: '#3a2430',
         strokeThickness: 7,
       })
       .setOrigin(0.5);
-
-    pImg.on('pointerover', () => pImg.setScale(0.72));
-    pImg.on('pointerout', () => pImg.setScale(0.68));
+    pImg.on('pointerover', () => pImg.setScale(0.68));
+    pImg.on('pointerout', () => pImg.setScale(0.64));
     pImg.on('pointerdown', (p, lx, ly, ev) => {
       ev.stopPropagation();
-      if (this.audio) {
-        this.audio.unlock();
-        this.audio.play('button');
-      }
+      this.clickSfx();
       this.startGame();
     });
     this.playBtn.add([pImg, pTxt]);
 
-    // Separate BGM / SFX toggle pills (top-right, zero emoji)
+    // Zeigarnik closest-quest progress teaser strip inside card
+    this.questTeaser = this.add.container(0, 0);
+    this.qtBg = this.add.graphics();
+    this.qtFill = this.add.graphics();
+    this.qtText = this.add
+      .text(0, 0, '', {
+        fontFamily: FONT,
+        fontSize: '12px',
+        fontStyle: 'bold',
+        color: '#fff8ec',
+        stroke: '#3a2430',
+        strokeThickness: 3,
+      })
+      .setOrigin(0.5);
+    const qtHit = this.add.rectangle(0, 0, 320, 28, 0x000000, 0).setInteractive({ useHandCursor: true });
+    qtHit.on('pointerdown', (p, lx, ly, ev) => {
+      ev.stopPropagation();
+      this.clickSfx();
+      this.openHub('quests');
+    });
+    this.questTeaser.add([this.qtBg, this.qtFill, this.qtText, qtHit]);
+
+    // Bottom navigation hub pills (GIFTS, QUESTS, STYLE, RANKS)
+    this.navRow = this.add.container(0, 0);
+    this.navPills = {};
+    const navDefs = [
+      { id: 'gifts', label: 'GIFTS', color: 0xd8574a },
+      { id: 'quests', label: 'QUESTS', color: 0x2e8b57 },
+      { id: 'style', label: 'STYLE', color: 0x8d5a3b },
+      { id: 'ranks', label: 'RANKS', color: 0x3b6ea5 },
+    ];
+    navDefs.forEach((def, idx) => {
+      const c = this.add.container((idx - 1.5) * 98, 0);
+      const bg = this.add.graphics();
+      bg.fillStyle(def.color, 0.96).lineStyle(3, 0x3a2430, 1);
+      bg.fillRoundedRect(-44, -18, 88, 36, 14).strokeRoundedRect(-44, -18, 88, 36, 14);
+      const txt = this.add
+        .text(0, 0, def.label, {
+          fontFamily: FONT,
+          fontSize: '13px',
+          fontStyle: 'bold',
+          color: '#fff8ec',
+          stroke: '#3a2430',
+          strokeThickness: 3,
+        })
+        .setOrigin(0.5);
+      const dot = this.add.circle(34, -12, 7, 0xffe066).setStrokeStyle(2.5, 0x3a2430).setVisible(false);
+      const hit = this.add.rectangle(0, 0, 88, 36, 0x000000, 0).setInteractive({ useHandCursor: true });
+      hit.on('pointerdown', (p, lx, ly, ev) => {
+        ev.stopPropagation();
+        this.clickSfx();
+        if (def.id === 'ranks' && getLeaderboardsType() === 'native_popup') {
+          showNativeLeaderboardPopup('best_round_score');
+        } else {
+          this.openHub(def.id);
+        }
+      });
+      c.add([bg, txt, dot, hit]);
+      this.navRow.add(c);
+      this.navPills[def.id] = { container: c, dot };
+    });
+
+    // Top-right BGM / SFX toggle pills
     this.musicPill = this.createTogglePill('BGM', () => {
       if (!this.audio) return;
       this.audio.unlock();
@@ -181,7 +311,6 @@ export class MenuUIScene extends Phaser.Scene {
     });
     this.refreshAudioPills();
 
-    // Device-appropriate hint (NO keyboard hints on mobile per Playgama 1.4.7)
     const touch = isTouchDevice();
     const copy = touch
       ? 'Left thumb moves  •  Right button swings (auto-aim)'
@@ -189,13 +318,605 @@ export class MenuUIScene extends Phaser.Scene {
     this.hintText = this.add
       .text(0, 0, copy, {
         fontFamily: FONT,
-        fontSize: '15px',
+        fontSize: '14px',
         fontStyle: 'bold',
         color: '#f3dfc0',
         stroke: '#3a2430',
         strokeThickness: 4,
       })
       .setOrigin(0.5);
+  }
+
+  buildHubModal() {
+    this.hubDim = this.add.rectangle(0, 0, 100, 100, 0x24141d, 0.78).setInteractive().setVisible(false);
+    this.hubModal = this.add.container(0, 0).setVisible(false);
+
+    const card = this.add.graphics();
+    card.fillStyle(0xf3dfc0, 1).lineStyle(6, 0x3a2430, 1);
+    card.fillRoundedRect(-250, -210, 500, 420, 26).strokeRoundedRect(-250, -210, 500, 420, 26);
+
+    this.hubTitle = this.add
+      .text(-220, -178, 'HUB', {
+        fontFamily: FONT,
+        fontSize: '26px',
+        fontStyle: 'bold',
+        color: '#3a2430',
+      })
+      .setOrigin(0, 0.5);
+
+    this.hubCoins = this.add
+      .text(165, -178, '0 COINS', {
+        fontFamily: FONT,
+        fontSize: '15px',
+        fontStyle: 'bold',
+        color: '#c2571f',
+      })
+      .setOrigin(1, 0.5);
+
+    // Explicit X close button (Playgama 1.6.5)
+    const closeG = this.add.graphics();
+    closeG.fillStyle(0xd8574a, 1).lineStyle(3, 0x3a2430, 1);
+    closeG.fillCircle(214, -178, 18).strokeCircle(214, -178, 18);
+    const closeT = this.add
+      .text(214, -179, 'X', {
+        fontFamily: FONT,
+        fontSize: '16px',
+        fontStyle: 'bold',
+        color: '#fff8ec',
+      })
+      .setOrigin(0.5);
+    const closeHit = this.add.circle(214, -178, 22, 0x000000, 0).setInteractive({ useHandCursor: true });
+    closeHit.on('pointerdown', (p, lx, ly, ev) => {
+      ev.stopPropagation();
+      this.clickSfx();
+      this.closeHub();
+    });
+
+    this.hubBody = this.add.container(0, 0);
+    this.hubModal.add([card, this.hubTitle, this.hubCoins, closeG, closeT, closeHit, this.hubBody]);
+  }
+
+  clickSfx() {
+    if (this.audio) {
+      this.audio.unlock();
+      this.audio.play('button');
+    }
+  }
+
+  openHub(tab) {
+    this.activeModalTab = tab;
+    this.hubDim.setVisible(true);
+    this.hubModal.setVisible(true);
+    this.renderHubContent();
+    if (tab === 'ranks' && getLeaderboardsType() === 'in_game') {
+      this.fetchLeaderboardEntries();
+    }
+  }
+
+  closeHub() {
+    this.activeModalTab = null;
+    this.hubDim.setVisible(false);
+    this.hubModal.setVisible(false);
+    this.refreshDynamicLabels();
+  }
+
+  async fetchLeaderboardEntries() {
+    this.rankEntriesCache = 'loading';
+    this.renderHubContent();
+    const entries = await getLeaderboardEntries('best_round_score', this.activeRankPeriod);
+    this.rankEntriesCache = entries || [];
+    if (this.activeModalTab === 'ranks') this.renderHubContent();
+  }
+
+  renderHubContent() {
+    this.hubBody.removeAll(true);
+    const ps = this.profileService;
+    if (!ps) return;
+    const p = ps.profile;
+    this.hubCoins.setText(`${p.coins} COINS`);
+
+    if (this.activeModalTab === 'gifts') {
+      this.hubTitle.setText('GIFTS & STREAK');
+      this.renderGiftsTab(ps, p);
+    } else if (this.activeModalTab === 'quests') {
+      this.hubTitle.setText('QUESTS & BADGES');
+      this.renderQuestsTab(ps, p);
+    } else if (this.activeModalTab === 'style') {
+      this.hubTitle.setText('CHEF STYLE');
+      this.renderStyleTab(ps, p);
+    } else if (this.activeModalTab === 'ranks') {
+      this.hubTitle.setText('RANKINGS');
+      this.renderRanksTab(ps, p);
+    }
+  }
+
+  makeModalButton(x, y, w, h, label, color, onClick, textColor = '#fff8ec') {
+    const c = this.add.container(x, y);
+    const g = this.add.graphics();
+    g.fillStyle(color, 1).lineStyle(2.5, 0x3a2430, 1);
+    g.fillRoundedRect(-w * 0.5, -h * 0.5, w, h, 11).strokeRoundedRect(-w * 0.5, -h * 0.5, w, h, 11);
+    const t = this.add
+      .text(0, 0, label, {
+        fontFamily: FONT,
+        fontSize: '13px',
+        fontStyle: 'bold',
+        color: textColor,
+        stroke: textColor === '#3a2430' ? undefined : '#3a2430',
+        strokeThickness: textColor === '#3a2430' ? 0 : 2,
+      })
+      .setOrigin(0.5);
+    const hit = this.add.rectangle(0, 0, w, h, 0x000000, 0).setInteractive({ useHandCursor: true });
+    hit.on('pointerdown', (pt, lx, ly, ev) => {
+      ev.stopPropagation();
+      this.clickSfx();
+      onClick();
+    });
+    c.add([g, t, hit]);
+    return c;
+  }
+
+  renderGiftsTab(ps, p) {
+    // Welcome Gift card (Reciprocity)
+    const wg = this.add.graphics();
+    wg.fillStyle(p.welcomeClaimed ? 0xd9bb91 : 0xffe066, 0.92).lineStyle(3, 0x3a2430, 1);
+    wg.fillRoundedRect(-222, -138, 444, 72, 16).strokeRoundedRect(-222, -138, 444, 72, 16);
+    this.hubBody.add(wg);
+    this.hubBody.add(
+      this.add.text(-204, -112, 'WELCOME CHEF GIFT', {
+        fontFamily: FONT,
+        fontSize: '15px',
+        fontStyle: 'bold',
+        color: '#3a2430',
+      })
+    );
+    this.hubBody.add(
+      this.add.text(-204, -90, '150 Coins + 2x XP for your first 3 matches', {
+        fontFamily: FONT,
+        fontSize: '13px',
+        color: '#5d4037',
+      })
+    );
+    if (!p.welcomeClaimed) {
+      this.hubBody.add(
+        this.makeModalButton(148, -102, 112, 38, 'CLAIM FREE', 0x2e8b57, () => {
+          ps.claimWelcome();
+          if (this.audio) this.audio.play('powerup');
+          this.refreshDynamicLabels();
+          this.renderHubContent();
+        })
+      );
+    } else {
+      this.hubBody.add(
+        this.add
+          .text(152, -102, p.welcomeBoostMatchesLeft > 0 ? `2x XP (${p.welcomeBoostMatchesLeft})` : 'CLAIMED', {
+            fontFamily: FONT,
+            fontSize: '13px',
+            fontStyle: 'bold',
+            color: '#2e8b57',
+          })
+          .setOrigin(0.5)
+      );
+    }
+
+    // 7-Day Daily Streak grid (Loss Aversion + gentle Streak Shield!)
+    this.hubBody.add(
+      this.add
+        .text(-220, -40, `7-DAY STREAK  (Day ${p.dailyStreakDay}/7  •  Shields: ${p.streakShields})`, {
+          fontFamily: FONT,
+          fontSize: '14px',
+          fontStyle: 'bold',
+          color: '#3a2430',
+        })
+        .setOrigin(0, 0.5)
+    );
+
+    const canClaim = ps.canClaimDaily();
+    DAILY_REWARD_DEFS.forEach((def, idx) => {
+      const col = idx < 4 ? idx : idx - 4;
+      const row = idx < 4 ? 0 : 1;
+      const x = row === 0 ? -168 + col * 112 : -112 + col * 112;
+      const y = row === 0 ? 18 : 98;
+      const done = def.day <= p.dailyStreakDay && !(canClaim && p.dailyStreakDay === 7 && def.day === 1);
+      const isNext = canClaim && ((p.dailyStreakDay % 7) + 1 === def.day);
+      const box = this.add.graphics();
+      box.fillStyle(done ? 0xb6e36b : isNext ? 0xffe066 : 0xe8cda6, 1);
+      box.lineStyle(isNext ? 4 : 2.5, 0x3a2430, 1);
+      box.fillRoundedRect(x - 48, y - 32, 96, 64, 12).strokeRoundedRect(x - 48, y - 32, 96, 64, 12);
+      this.hubBody.add(box);
+      this.hubBody.add(
+        this.add
+          .text(x, y - 12, `DAY ${def.day}`, {
+            fontFamily: FONT,
+            fontSize: '11px',
+            fontStyle: 'bold',
+            color: '#3a2430',
+          })
+          .setOrigin(0.5)
+      );
+      this.hubBody.add(
+        this.add
+          .text(x, y + 10, done ? 'DONE' : def.label, {
+            fontFamily: FONT,
+            fontSize: '12px',
+            fontStyle: 'bold',
+            color: done ? '#2e8b57' : '#5d4037',
+          })
+          .setOrigin(0.5)
+      );
+    });
+
+    if (canClaim) {
+      this.hubBody.add(
+        this.makeModalButton(0, 166, 200, 42, 'CLAIM TODAY', 0xff8a34, () => {
+          ps.claimDaily();
+          if (this.audio) this.audio.play('powerup');
+          this.refreshDynamicLabels();
+          this.renderHubContent();
+        })
+      );
+    } else {
+      this.hubBody.add(
+        this.add
+          .text(0, 166, 'Come back tomorrow to keep your streak!', {
+            fontFamily: FONT,
+            fontSize: '13px',
+            fontStyle: 'bold',
+            color: '#6f4b56',
+          })
+          .setOrigin(0.5)
+      );
+    }
+  }
+
+  renderQuestsTab(ps, p) {
+    const quests = ps.getQuests().slice(0, 5); // 3 daily + 2 weekly
+    quests.forEach((q, idx) => {
+      const y = -120 + idx * 54;
+      const g = this.add.graphics();
+      g.fillStyle(q.completed && !q.claimed ? 0xffe066 : 0xe8cda6, 1).lineStyle(2.5, 0x3a2430, 1);
+      g.fillRoundedRect(-224, y - 22, 448, 44, 12).strokeRoundedRect(-224, y - 22, 448, 44, 12);
+      g.fillStyle(0x3a2430, 0.25).fillRoundedRect(-208, y + 7, 250, 8, 4);
+      g.fillStyle(q.completed ? 0x2e8b57 : 0xff8a34, 1).fillRoundedRect(-208, y + 7, Math.max(4, 250 * q.ratio), 8, 4);
+      this.hubBody.add(g);
+
+      const tag = q.type === 'daily' ? 'D' : 'W';
+      this.hubBody.add(
+        this.add.text(-208, y - 7, `[${tag}] ${q.label}  (${q.progress}/${q.target})`, {
+          fontFamily: FONT,
+          fontSize: '13px',
+          fontStyle: 'bold',
+          color: '#3a2430',
+        }).setOrigin(0, 0.5)
+      );
+
+      if (q.claimed) {
+        this.hubBody.add(
+          this.add.text(154, y, 'DONE', { fontFamily: FONT, fontSize: '12px', fontStyle: 'bold', color: '#2e8b57' }).setOrigin(0.5)
+        );
+      } else if (q.completed) {
+        this.hubBody.add(
+          this.makeModalButton(156, y, 108, 30, `+${q.coins} CLAIM`, 0x2e8b57, () => {
+            ps.claimQuest(q.id);
+            if (this.audio) this.audio.play('powerup');
+            this.refreshDynamicLabels();
+            this.renderHubContent();
+          })
+        );
+      } else {
+        this.hubBody.add(
+          this.add
+            .text(156, y, `+${q.coins}C +${q.xp}XP`, {
+              fontFamily: FONT,
+              fontSize: '11px',
+              fontStyle: 'bold',
+              color: '#5d4037',
+            })
+            .setOrigin(0.5)
+        );
+      }
+    });
+
+    // Achievement showcase pills
+    this.hubBody.add(
+      this.add
+        .text(-222, 134, `ACHIEVEMENTS (${p.unlockedAchievements.length}/${ACHIEVEMENT_DEFS.length})`, {
+          fontFamily: FONT,
+          fontSize: '12px',
+          fontStyle: 'bold',
+          color: '#3a2430',
+        })
+        .setOrigin(0, 0.5)
+    );
+    const achPreview = ACHIEVEMENT_DEFS.slice(0, 4);
+    achPreview.forEach((a, i) => {
+      const ok = p.unlockedAchievements.includes(a.id);
+      const x = -168 + i * 112;
+      const bg = this.add.graphics();
+      bg.fillStyle(ok ? 0xffe066 : 0xd9bb91, 1).lineStyle(2, 0x3a2430, 1);
+      bg.fillRoundedRect(x - 50, 152, 100, 34, 9).strokeRoundedRect(x - 50, 152, 100, 34, 9);
+      this.hubBody.add(bg);
+      this.hubBody.add(
+        this.add
+          .text(x, 169, a.name, {
+            fontFamily: FONT,
+            fontSize: '10px',
+            fontStyle: 'bold',
+            color: ok ? '#3a2430' : '#6f4b56',
+          })
+          .setOrigin(0.5)
+      );
+    });
+  }
+
+  renderStyleTab(ps, p) {
+    // Sub-tabs: PAN / RING / SPLAT / MASTERY
+    const slots = [
+      { id: 'pan', label: 'PAN' },
+      { id: 'ring', label: 'RING' },
+      { id: 'splat', label: 'SPLAT' },
+      { id: 'mastery', label: 'MASTERY' },
+    ];
+    slots.forEach((sl, idx) => {
+      const active = this.activeStyleSlot === sl.id;
+      this.hubBody.add(
+        this.makeModalButton(
+          -150 + idx * 100,
+          -126,
+          88,
+          30,
+          sl.label,
+          active ? 0xff8a34 : 0xd9bb91,
+          () => {
+            this.activeStyleSlot = sl.id;
+            this.renderHubContent();
+          },
+          active ? '#fff8ec' : '#3a2430'
+        )
+      );
+    });
+
+    if (this.activeStyleSlot === 'mastery') {
+      Object.keys(CUISINES).forEach((cName, idx) => {
+        const col = idx % 3;
+        const row = Math.floor(idx / 3);
+        const x = -148 + col * 148;
+        const y = -28 + row * 124;
+        const m = getCuisineMastery(p, cName);
+        const bg = this.add.graphics();
+        bg.fillStyle(0xe8cda6, 1).lineStyle(2.5, 0x3a2430, 1);
+        bg.fillRoundedRect(x - 64, y - 50, 128, 104, 14).strokeRoundedRect(x - 64, y - 50, 128, 104, 14);
+        this.hubBody.add(bg);
+        this.hubBody.add(this.add.image(x, y - 14, `chef_icon_${cName}`).setDisplaySize(52, 52).setRotation(-Math.PI * 0.5));
+        this.hubBody.add(
+          this.add
+            .text(x, y + 24, `${cName.toUpperCase()} • ${m.label}`, {
+              fontFamily: FONT,
+              fontSize: '10px',
+              fontStyle: 'bold',
+              color: '#3a2430',
+            })
+            .setOrigin(0.5)
+        );
+        this.hubBody.add(
+          this.add
+            .text(x, y + 40, m.next ? `${m.wins}/${m.next} wins` : `${m.wins} wins`, {
+              fontFamily: FONT,
+              fontSize: '10px',
+              color: '#5d4037',
+            })
+            .setOrigin(0.5)
+        );
+      });
+      return;
+    }
+
+    const items = COSMETICS[this.activeStyleSlot] || [];
+    items.forEach((item, idx) => {
+      const col = idx % 3;
+      const row = Math.floor(idx / 3);
+      const x = -148 + col * 148;
+      const y = -26 + row * 126;
+      const owned = p.owned[this.activeStyleSlot]?.includes(item.id);
+      const equipped = p.equipped[this.activeStyleSlot] === item.id;
+
+      const bg = this.add.graphics();
+      bg.fillStyle(equipped ? 0xffe066 : 0xe8cda6, 1).lineStyle(equipped ? 4 : 2.5, 0x3a2430, 1);
+      bg.fillRoundedRect(x - 64, y - 50, 128, 106, 14).strokeRoundedRect(x - 64, y - 50, 128, 106, 14);
+      this.hubBody.add(bg);
+
+      if (this.activeStyleSlot === 'pan') {
+        const icon = this.add.image(x, y - 16, 'pan').setScale(0.2);
+        if (item.tint) icon.setTint(item.tint).setTintMode(Phaser.TintModes.MULTIPLY);
+        this.hubBody.add(icon);
+      } else if (this.activeStyleSlot === 'ring') {
+        const rg = this.add.graphics();
+        rg.lineStyle(7, item.color, 1).strokeCircle(x, y - 16, 20);
+        this.hubBody.add(rg);
+      } else {
+        const sp = this.add.image(x, y - 16, 'splat_tomato').setDisplaySize(50, 50);
+        if (item.tint) sp.setTint(item.tint).setTintMode(Phaser.TintModes.MULTIPLY);
+        this.hubBody.add(sp);
+      }
+
+      this.hubBody.add(
+        this.add
+          .text(x, y + 18, item.name, {
+            fontFamily: FONT,
+            fontSize: '12px',
+            fontStyle: 'bold',
+            color: '#3a2430',
+          })
+          .setOrigin(0.5)
+      );
+
+      const label = equipped ? 'USING' : owned ? 'EQUIP' : item.unlockText;
+      const colBtn = equipped ? 0x2e8b57 : owned ? 0x3b6ea5 : p.coins >= item.cost ? 0xff8a34 : 0x9b8075;
+      this.hubBody.add(
+        this.makeModalButton(x, y + 38, 102, 24, label, colBtn, () => {
+          const res = ps.selectCosmetic(this.activeStyleSlot, item.id);
+          if (res.ok && this.audio) this.audio.play('powerup');
+          this.refreshDynamicLabels();
+          this.renderHubContent();
+        })
+      );
+    });
+  }
+
+  renderRanksTab(ps, p) {
+    const lbType = getLeaderboardsType();
+    if (lbType === 'in_game') {
+      const periods = [
+        { id: 'permanent', label: 'ALL' },
+        { id: 'daily', label: 'TODAY' },
+        { id: 'weekly', label: 'WEEK' },
+        { id: 'monthly', label: 'MONTH' },
+      ];
+      periods.forEach((pd, i) => {
+        const active = this.activeRankPeriod === pd.id;
+        this.hubBody.add(
+          this.makeModalButton(
+            -144 + i * 96,
+            -128,
+            84,
+            28,
+            pd.label,
+            active ? 0x3b6ea5 : 0xd9bb91,
+            () => {
+              this.activeRankPeriod = pd.id;
+              this.fetchLeaderboardEntries();
+            },
+            active ? '#fff8ec' : '#3a2430'
+          )
+        );
+      });
+
+      if (this.rankEntriesCache === 'loading') {
+        this.hubBody.add(
+          this.add.text(0, 10, 'Loading rankings...', { fontFamily: FONT, fontSize: '18px', color: '#3a2430' }).setOrigin(0.5)
+        );
+        return;
+      }
+
+      const entries = Array.isArray(this.rankEntriesCache) ? this.rankEntriesCache.slice(0, 7) : [];
+      if (entries.length === 0) {
+        this.hubBody.add(
+          this.add.text(0, 10, 'No scores yet for this period.\nPlay a match to claim #1!', {
+            fontFamily: FONT,
+            fontSize: '16px',
+            align: 'center',
+            color: '#5d4037',
+          }).setOrigin(0.5)
+        );
+        return;
+      }
+
+      entries.forEach((e, idx) => {
+        const y = -82 + idx * 38;
+        const g = this.add.graphics();
+        g.fillStyle(idx === 0 ? 0xffe066 : 0xe8cda6, 1).lineStyle(2, 0x3a2430, 1);
+        g.fillRoundedRect(-218, y - 15, 436, 30, 9).strokeRoundedRect(-218, y - 15, 436, 30, 9);
+        this.hubBody.add(g);
+        this.hubBody.add(
+          this.add.text(-204, y, `#${e.rank || idx + 1}  ${String(e.name || 'Chef').slice(0, 18)}`, {
+            fontFamily: FONT,
+            fontSize: '14px',
+            fontStyle: 'bold',
+            color: '#3a2430',
+          }).setOrigin(0, 0.5)
+        );
+        this.hubBody.add(
+          this.add.text(204, y, `${e.score}`, {
+            fontFamily: FONT,
+            fontSize: '15px',
+            fontStyle: 'bold',
+            color: '#c2571f',
+          }).setOrigin(1, 0.5)
+        );
+      });
+      return;
+    }
+
+    // Honest offline / local fallback: Personal Bests & Recent Matches
+    const spec = ps.getWeeklySpecial();
+    this.hubBody.add(
+      this.add.text(0, -124, `PERSONAL BESTS  •  Weekly Cup resets in ${spec.resetsIn}`, {
+        fontFamily: FONT,
+        fontSize: '13px',
+        fontStyle: 'bold',
+        color: '#5d4037',
+      }).setOrigin(0.5)
+    );
+
+    const summary = this.add.graphics();
+    summary.fillStyle(0xe8cda6, 1).lineStyle(2.5, 0x3a2430, 1);
+    summary.fillRoundedRect(-218, -98, 436, 56, 12).strokeRoundedRect(-218, -98, 436, 56, 12);
+    this.hubBody.add(summary);
+    this.hubBody.add(
+      this.add
+        .text(0, -70, `Best: ${p.bestScore}   •   Wins: ${p.totalWins}   •   Total KO: ${p.totalKills}   •   Lv.${p.level}`, {
+          fontFamily: FONT,
+          fontSize: '15px',
+          fontStyle: 'bold',
+          color: '#3a2430',
+        })
+        .setOrigin(0.5)
+    );
+
+    this.hubBody.add(
+      this.add
+        .text(-216, -22, 'RECENT MATCHES', {
+          fontFamily: FONT,
+          fontSize: '12px',
+          fontStyle: 'bold',
+          color: '#3a2430',
+        })
+        .setOrigin(0, 0.5)
+    );
+
+    const recent = p.recentMatches || [];
+    if (recent.length === 0) {
+      this.hubBody.add(
+        this.add.text(0, 50, 'Play your first match to start climbing!', {
+          fontFamily: FONT,
+          fontSize: '15px',
+          color: '#6f4b56',
+        }).setOrigin(0.5)
+      );
+    } else {
+      recent.slice(0, 5).forEach((m, idx) => {
+        const y = 8 + idx * 32;
+        const g = this.add.graphics();
+        g.fillStyle(m.rank === 1 ? 0xffe066 : 0xe8cda6, 1).lineStyle(2, 0x3a2430, 1);
+        g.fillRoundedRect(-218, y - 13, 436, 26, 8).strokeRoundedRect(-218, y - 13, 436, 26, 8);
+        this.hubBody.add(g);
+        this.hubBody.add(
+          this.add.text(-204, y, `#${m.rank}  •  ${m.score} pts  •  ${m.kills} KO`, {
+            fontFamily: FONT,
+            fontSize: '13px',
+            fontStyle: 'bold',
+            color: '#3a2430',
+          }).setOrigin(0, 0.5)
+        );
+        this.hubBody.add(
+          this.add.text(204, y, String(m.cuisine || 'auto').toUpperCase(), {
+            fontFamily: FONT,
+            fontSize: '11px',
+            fontStyle: 'bold',
+            color: '#5d4037',
+          }).setOrigin(1, 0.5)
+        );
+      });
+    }
+
+    this.hubBody.add(
+      this.add
+        .text(0, 178, 'Global Playgama leaderboard turns on automatically when live token is configured.', {
+          fontFamily: FONT,
+          fontSize: '11px',
+          color: '#6f4b56',
+        })
+        .setOrigin(0.5)
+    );
   }
 
   createTogglePill(tag, onToggle) {
@@ -244,46 +965,103 @@ export class MenuUIScene extends Phaser.Scene {
       item.bg.clear();
       item.bg.fillStyle(selected ? 0xffe066 : 0x4b303f, selected ? 0.98 : 0.85);
       item.bg.lineStyle(selected ? 4 : 2.5, selected ? 0x3a2430 : 0x26141e, 1);
-      item.bg.fillCircle(0, 0, 24);
-      item.bg.strokeCircle(0, 0, 24);
+      item.bg.fillCircle(0, 0, 23);
+      item.bg.strokeCircle(0, 0, 23);
       item.btn.setScale(selected ? 1.1 : 1.0);
     }
+  }
+
+  refreshDynamicLabels() {
+    const ps = this.profileService;
+    if (!ps) return;
+    const p = ps.profile;
+    const lv = ps.getLevelInfo();
+    const spec = ps.getWeeklySpecial();
+    const chosen = this.registry.get('preferredCuisine') || null;
+    const bonusActive = chosen && spec.cuisines.includes(chosen);
+
+    this.profileChipBg.clear();
+    this.profileChipBg.fillStyle(0x2a1822, 0.84).lineStyle(2.5, 0x3a2430, 1);
+    this.profileChipBg.fillRoundedRect(-112, -27, 224, 54, 14).strokeRoundedRect(-112, -27, 224, 54, 14);
+    this.lvBadge.clear();
+    this.lvBadge.fillStyle(0xffe066, 1).lineStyle(2.5, 0x3a2430, 1);
+    this.lvBadge.fillRoundedRect(-104, -20, 46, 24, 8).strokeRoundedRect(-104, -20, 46, 24, 8);
+    this.lvText.setText(`LV ${lv.level}`);
+    this.titleRoleText.setText(lv.title);
+
+    this.xpBarBg.clear().fillStyle(0x4b303f, 1).fillRoundedRect(-46, -4, 148, 7, 4);
+    this.xpBarFill.clear().fillStyle(0x5fd36b, 1).fillRoundedRect(-46, -4, Math.max(4, 148 * lv.progress), 7, 4);
+    this.coinsText.setText(`${p.coins} COINS`);
+    this.specialText.setText(bonusActive ? `+20% XP!` : `${spec.name}`);
+
+    this.statsText.setText(`Best: ${p.bestScore}   •   Wins: ${p.totalWins}   •   KO: ${p.totalKills}`);
+
+    // Zeigarnik closest quest teaser
+    const cq = ps.getClosestQuest();
+    if (cq) {
+      this.qtBg.clear().fillStyle(0x2a1822, 0.82).lineStyle(2, cq.completed ? 0xffe066 : 0x3a2430, 1);
+      this.qtBg.fillRoundedRect(-162, -14, 324, 28, 10).strokeRoundedRect(-162, -14, 324, 28, 10);
+      this.qtFill.clear().fillStyle(cq.completed ? 0x2e8b57 : 0xff8a34, 0.72);
+      this.qtFill.fillRoundedRect(-159, -11, Math.max(6, 318 * cq.ratio), 22, 8);
+      this.qtText.setText(
+        cq.completed
+          ? `READY: ${cq.label} — TAP TO CLAIM!`
+          : `NEXT: ${cq.label} (${cq.progress}/${cq.target})`
+      );
+      this.questTeaser.setVisible(true);
+    } else {
+      this.questTeaser.setVisible(false);
+    }
+
+    // Notification dots on GIFTS / QUESTS
+    this.navPills.gifts.dot.setVisible(!p.welcomeClaimed || ps.canClaimDaily());
+    this.navPills.quests.dot.setVisible(ps.getQuests().some((q) => q.completed && !q.claimed));
   }
 
   layoutOverlay() {
     const { width, height } = this.scale;
     const safe = getSafeArea();
     const maxPlayW = Math.min(width, height * CONFIG.MAX_DESKTOP_ASPECT);
+    const leftEdge = (width - maxPlayW) * 0.5 + safe.left;
     const rightEdge = (width + maxPlayW) * 0.5 - safe.right;
     const cx = width * 0.5;
     const cy = height * 0.5;
-    const compact = width < 520 || height < 520;
+    const compact = width < 520 || height < 560;
 
     this.dimRect.setPosition(cx, cy).setSize(width, height);
 
-    const cardW = Math.min(480, width - 36);
-    const cardH = compact ? 340 : 370;
+    this.profileChip.setPosition(leftEdge + 126, safe.top + 38).setScale(compact ? 0.86 : 1);
+    this.sfxPill.container.setPosition(rightEdge - 42, safe.top + 30);
+    this.musicPill.container.setPosition(rightEdge - 108, safe.top + 30);
+
+    const cardW = Math.min(486, width - 28);
+    const cardH = compact ? 378 : 408;
     this.cardBg.clear();
-    this.cardBg.fillStyle(0x2a1822, 0.5);
-    this.cardBg.lineStyle(4, 0xffe066, 0.28);
+    this.cardBg.fillStyle(0x2a1822, 0.54);
+    this.cardBg.lineStyle(4, 0xffe066, 0.3);
     this.cardBg.fillRoundedRect(cx - cardW * 0.5, cy - cardH * 0.5, cardW, cardH, 30);
     this.cardBg.strokeRoundedRect(cx - cardW * 0.5, cy - cardH * 0.5, cardW, cardH, 30);
 
-    const titleSize = Math.round(Phaser.Math.Clamp(width * 0.085, 38, 66));
-    this.titleText.setFontSize(`${titleSize}px`).setPosition(cx, cy - (compact ? 112 : 122));
-    this.statsText.setPosition(cx, cy - (compact ? 64 : 68));
-    this.cuisineLabel.setPosition(cx, cy - 26);
+    const titleSize = Math.round(Phaser.Math.Clamp(width * 0.08, 36, 62));
+    this.titleText.setFontSize(`${titleSize}px`).setPosition(cx, cy - (compact ? 128 : 138));
+    this.statsText.setFontSize(compact ? '15px' : '18px').setPosition(cx, cy - (compact ? 84 : 88));
+    this.cuisineLabel.setPosition(cx, cy - 48);
 
-    const rowScale = Math.min(1, (cardW - 36) / 412);
-    this.cuisineRow.setPosition(cx, cy + 16).setScale(rowScale);
-    this.playBtn.setPosition(cx, cy + (compact ? 98 : 106)).setScale(compact ? 0.9 : 1);
+    const rowScale = Math.min(1, (cardW - 30) / 400);
+    this.cuisineRow.setPosition(cx, cy - 6).setScale(rowScale);
+    this.playBtn.setPosition(cx, cy + (compact ? 74 : 78)).setScale(compact ? 0.9 : 1);
+    this.questTeaser.setPosition(cx, cy + (compact ? 140 : 148)).setScale(Math.min(1, (cardW - 36) / 324));
 
-    this.sfxPill.container.setPosition(rightEdge - 46, safe.top + 30);
-    this.musicPill.container.setPosition(rightEdge - 112, safe.top + 30);
+    const navScale = Math.min(1, (width - 28) / 396);
+    this.navRow.setPosition(cx, Math.min(height - safe.bottom - 56, cy + cardH * 0.5 + 32)).setScale(navScale);
 
     this.hintText
-      .setFontSize(compact ? '12px' : '15px')
-      .setPosition(cx, height - safe.bottom - 20);
+      .setFontSize(compact ? '11px' : '14px')
+      .setPosition(cx, height - safe.bottom - 16);
+
+    const modalScale = Math.min(1, (width - 24) / 500, (height - 24) / 420);
+    this.hubDim.setPosition(cx, cy).setSize(width, height);
+    this.hubModal.setPosition(cx, cy).setScale(modalScale);
   }
 
   async startGame() {

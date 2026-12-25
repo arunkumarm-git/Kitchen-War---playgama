@@ -144,3 +144,113 @@ export function subscribeDeviceEvents({ onOrientationChange, onScreenSizeChange 
     bridge.device.on(bridge.EVENT_NAME.SCREEN_SIZE_CHANGED, onScreenSizeChange);
   }
 }
+
+// --- Server Time (UTC fallback when external calls are blocked or offline) ---
+export async function getServerTimeUtc() {
+  const bridge = getRawBridge();
+  if (
+    initialized &&
+    bridge?.platform?.isExternalCallsSupported &&
+    typeof bridge.platform.getServerTime === 'function'
+  ) {
+    try {
+      const t = await bridge.platform.getServerTime();
+      if (Number.isFinite(t) && t > 0) return t;
+    } catch {
+      // Safe fallback to device clock
+    }
+  }
+  return Date.now();
+}
+
+// --- Leaderboards (verified live Bridge v2.5.3 docs) ---
+export function getLeaderboardsType() {
+  const bridge = getRawBridge();
+  if (!initialized || !bridge?.leaderboards?.type) return 'not_available';
+  return bridge.leaderboards.type;
+}
+
+export async function submitLeaderboardScore(leaderboardId, score) {
+  const bridge = getRawBridge();
+  if (!initialized || !bridge?.leaderboards || getLeaderboardsType() === 'not_available') {
+    return false;
+  }
+  try {
+    await bridge.leaderboards.setScore(leaderboardId, score);
+    return true;
+  } catch (err) {
+    console.warn('[Bridge] leaderboards.setScore failed:', err);
+    return false;
+  }
+}
+
+export async function getLeaderboardEntries(leaderboardId, period = 'permanent') {
+  const bridge = getRawBridge();
+  if (!initialized || !bridge?.leaderboards || getLeaderboardsType() !== 'in_game') {
+    return null;
+  }
+  try {
+    const opts = period && period !== 'permanent' ? { period } : undefined;
+    const entries = await bridge.leaderboards.getEntries(leaderboardId, opts);
+    return Array.isArray(entries) ? entries : null;
+  } catch (err) {
+    console.warn('[Bridge] leaderboards.getEntries failed:', err);
+    return null;
+  }
+}
+
+export async function showNativeLeaderboardPopup(leaderboardId) {
+  const bridge = getRawBridge();
+  if (!initialized || !bridge?.leaderboards || getLeaderboardsType() !== 'native_popup') {
+    return false;
+  }
+  try {
+    await bridge.leaderboards.showNativePopup(leaderboardId);
+    return true;
+  } catch (err) {
+    console.warn('[Bridge] leaderboards.showNativePopup failed:', err);
+    return false;
+  }
+}
+
+// --- Daily Rewards, Tasks & Achievements (best-effort Bridge sync) ---
+export async function bridgeClaimDailyReward() {
+  const bridge = getRawBridge();
+  if (!initialized || !bridge?.dailyRewards?.claimCurrentReward) return false;
+  try {
+    return Boolean(await bridge.dailyRewards.claimCurrentReward());
+  } catch {
+    return false;
+  }
+}
+
+export async function bridgeAddTaskProgress(metric, amount = 1) {
+  const bridge = getRawBridge();
+  if (!initialized || !bridge?.tasks?.addProgress || amount <= 0) return;
+  try {
+    await bridge.tasks.addProgress(metric, amount);
+  } catch {
+    // Non-fatal; local profile mirrors quest progress in Bridge storage
+  }
+}
+
+export async function bridgeClaimTaskReward(taskId) {
+  const bridge = getRawBridge();
+  if (!initialized || !bridge?.tasks?.claimReward) return false;
+  try {
+    return Boolean(await bridge.tasks.claimReward(taskId));
+  } catch {
+    return false;
+  }
+}
+
+export async function bridgeUnlockAchievement(id) {
+  const bridge = getRawBridge();
+  if (!initialized || !bridge?.achievements?.unlock) return false;
+  try {
+    await bridge.achievements.unlock(id);
+    return true;
+  } catch {
+    return false;
+  }
+}

@@ -1,6 +1,7 @@
 import Phaser from 'phaser';
 import { CONFIG } from './config.js';
-import { initBridge, storageGet, subscribePlatformEvents } from './net/bridge.js';
+import { getServerTimeUtc, initBridge, storageGet, subscribePlatformEvents } from './net/bridge.js';
+import { createProfileService } from './net/profileService.js';
 import { createAudioManager } from './game/audio.js';
 import { BootScene } from './scenes/BootScene.js';
 import { MenuScene } from './scenes/MenuScene.js';
@@ -23,7 +24,7 @@ async function bootstrap() {
   const bridgeInfo = await initBridge();
 
   // Read ALL persisted keys in ONE batched Bridge Storage call (never localStorage).
-  const [savedMusic, savedSfx, savedBest, savedWins, savedMatches, savedCuisine] =
+  const [savedMusic, savedSfx, savedBest, savedWins, savedMatches, savedCuisine, savedProfile] =
     await storageGet([
       CONFIG.STORAGE_KEYS.MUSIC_ENABLED,
       CONFIG.STORAGE_KEYS.SFX_ENABLED,
@@ -31,7 +32,10 @@ async function bootstrap() {
       CONFIG.STORAGE_KEYS.TOTAL_WINS,
       CONFIG.STORAGE_KEYS.MATCHES_PLAYED,
       CONFIG.STORAGE_KEYS.PREFERRED_CUISINE,
+      CONFIG.STORAGE_KEYS.PROFILE,
     ]);
+
+  const utcNowMs = await getServerTimeUtc();
 
   const audio = createAudioManager({
     musicEnabled: parseBool(savedMusic, true),
@@ -39,11 +43,17 @@ async function bootstrap() {
     platformAudioEnabled: bridgeInfo.audioEnabled !== false,
   });
 
-  const stats = {
+  const fallbackStats = {
     bestScore: parseIntSafe(savedBest, 0),
     totalWins: parseIntSafe(savedWins, 0),
     matchesPlayed: parseIntSafe(savedMatches, 0),
   };
+
+  const profileService = createProfileService({
+    rawProfile: savedProfile,
+    fallbackStats,
+    utcNowMs,
+  });
 
   const game = new Phaser.Game({
     type: Phaser.AUTO,
@@ -63,7 +73,8 @@ async function bootstrap() {
   });
 
   game.registry.set('audio', audio);
-  game.registry.set('stats', stats);
+  game.registry.set('profileService', profileService);
+  game.registry.set('stats', fallbackStats);
   game.registry.set('preferredCuisine', savedCuisine || null);
 
   const handlePause = (isPaused) => {
@@ -80,7 +91,6 @@ async function bootstrap() {
       audio.mute('platform', !isEnabled);
     },
     onAdStateChange: (state) => {
-      // Independent reason so ending an ad never unmutes player/platform/hidden-tab mutes
       if (state === 'opened' || state === 'loading') {
         audio.mute('ad', true);
       } else if (state === 'closed' || state === 'failed' || state === 'rewarded') {
@@ -99,7 +109,6 @@ async function bootstrap() {
   document.addEventListener('visibilitychange', syncVisibility);
   syncVisibility();
 
-  // Prevent context menu on long-press / right-click on the canvas (Playgama 1.4.5)
   document.addEventListener('contextmenu', (e) => e.preventDefault());
 }
 
