@@ -428,13 +428,16 @@ export class UIScene extends Phaser.Scene {
     this.joyBase = this.add
       .image(0, 0, 'ui_joystick_base')
       .setDisplaySize(CONFIG.TOUCH_JOYSTICK_RADIUS * 2, CONFIG.TOUCH_JOYSTICK_RADIUS * 2)
-      .setAlpha(0.75);
+      .setAlpha(0.78)
+      .setDepth(40);
+    this.joyActiveRing = this.add.graphics().setDepth(41).setVisible(false);
     this.joyKnob = this.add
       .image(0, 0, 'ui_joystick_knob')
       .setDisplaySize(64, 64)
-      .setAlpha(0.92);
+      .setAlpha(0.95)
+      .setDepth(42);
 
-    this.swingBtnContainer = this.add.container(0, 0);
+    this.swingBtnContainer = this.add.container(0, 0).setDepth(42);
     const sb = this.add.graphics();
     sb.fillStyle(0xff8a34, 0.9).fillCircle(0, 0, CONFIG.TOUCH_SWING_RADIUS);
     sb.lineStyle(5, 0x3a2430, 1).strokeCircle(0, 0, CONFIG.TOUCH_SWING_RADIUS);
@@ -452,60 +455,132 @@ export class UIScene extends Phaser.Scene {
     this.swingCdArc = this.add.graphics();
     this.swingBtnContainer.add([sb, sp, sTxt, this.swingCdArc]);
 
-    this.input.on('pointerdown', (pointer) => {
-      if (this.audio) this.audio.unlock();
-      if (this.modal.visible) return;
-      const { width, height } = this.scale;
-      const sx = this.swingBtnContainer.x;
-      const sy = this.swingBtnContainer.y;
-      const swingHitR = (this.swingRadius || CONFIG.TOUCH_SWING_RADIUS) + 28;
+    // Use native DOM PointerEvents + setPointerCapture directly on the canvas so
+    // mouse testing (?touch=1), DevTools touch emulation, Android & iOS multi-touch
+    // all work reliably — never dropping moves or getting stuck outside the canvas.
+    const canvas = this.game.canvas;
+    const toScenePoint = (ev) => {
+      const rect = canvas.getBoundingClientRect();
+      const rw = rect.width || 1;
+      const rh = rect.height || 1;
+      return {
+        x: ((ev.clientX - rect.left) / rw) * this.scale.width,
+        y: ((ev.clientY - rect.top) / rh) * this.scale.height,
+      };
+    };
 
-      if (Math.hypot(pointer.x - sx, pointer.y - sy) <= swingHitR) {
-        this.swingPointerId = pointer.id;
-        this.swingBtnContainer.setScale((this.joyScale || 1) * 0.9);
-        this.gameScene.setTouchSwing(true);
-      } else if (pointer.x < width * 0.62 && pointer.y > height * 0.22 && this.joyPointerId === null) {
-        this.joyPointerId = pointer.id;
-        this.joyOrigin = { x: pointer.x, y: pointer.y };
-        this.joyBase.setPosition(pointer.x, pointer.y).setAlpha(0.9);
-        this.joyKnob.setPosition(pointer.x, pointer.y);
-      }
-    });
+    const isInsidePill = (x, y, pill) => {
+      if (!pill?.container) return false;
+      const hw = (pill.w * (pill.container.scaleX || 1)) * 0.5 + 8;
+      const hh = 14 * (pill.container.scaleY || 1) + 8;
+      return (
+        Math.abs(x - pill.container.x) <= hw &&
+        Math.abs(y - pill.container.y) <= hh
+      );
+    };
 
-    this.input.on('pointermove', (pointer) => {
-      if (pointer.id !== this.joyPointerId) return;
-      const dx = pointer.x - this.joyOrigin.x;
-      const dy = pointer.y - this.joyOrigin.y;
+    const updateStickFromPoint = (x, y) => {
+      const dx = x - this.joyOrigin.x;
+      const dy = y - this.joyOrigin.y;
       const dist = Math.hypot(dx, dy);
       const maxD = CONFIG.TOUCH_KNOB_MAX_DIST * (this.joyScale || 1);
       const clamped = Math.min(dist, maxD);
       const nx = dist > 0.01 ? dx / dist : 0;
       const ny = dist > 0.01 ? dy / dist : 0;
-      this.joyKnob.setPosition(this.joyOrigin.x + nx * clamped, this.joyOrigin.y + ny * clamped);
-      this.gameScene.setTouchMove(nx * (clamped / maxD), ny * (clamped / maxD));
-    });
+      const mag = maxD > 0 ? clamped / maxD : 0;
 
-    const onUp = (pointer) => {
-      if (pointer.id === this.joyPointerId) {
+      this.joyKnob.setPosition(this.joyOrigin.x + nx * clamped, this.joyOrigin.y + ny * clamped);
+      this.joyActiveRing
+        .clear()
+        .lineStyle(4, 0xffe066, 0.95)
+        .strokeCircle(this.joyOrigin.x, this.joyOrigin.y, (this.joyRadius || CONFIG.TOUCH_JOYSTICK_RADIUS) + 2)
+        .setVisible(true);
+
+      this.gameScene.setTouchMove(nx * mag, ny * mag);
+    };
+
+    const onPointerDown = (ev) => {
+      if (this.audio) this.audio.unlock();
+      if (this.modal?.visible) return;
+
+      const { x, y } = toScenePoint(ev);
+      if (isInsidePill(x, y, this.musicBtn) || isInsidePill(x, y, this.sfxBtn) || isInsidePill(x, y, this.menuBtn)) {
+        return;
+      }
+
+      const sx = this.swingBtnContainer.x;
+      const sy = this.swingBtnContainer.y;
+      const swingHitR = (this.swingRadius || CONFIG.TOUCH_SWING_RADIUS) + 28;
+
+      if (Math.hypot(x - sx, y - sy) <= swingHitR && this.swingPointerId === null) {
+        this.swingPointerId = ev.pointerId;
+        this.swingBtnContainer.setScale((this.joyScale || 1) * 0.9);
+        this.gameScene.setTouchSwing(true);
+        try { canvas.setPointerCapture(ev.pointerId); } catch {}
+        return;
+      }
+
+      if (this.joyPointerId !== null) return;
+
+      const joyR = this.joyRadius || CONFIG.TOUCH_JOYSTICK_RADIUS;
+      const distFromHome = Math.hypot(x - this.defaultJoyX, y - this.defaultJoyY);
+
+      if (distFromHome <= joyR * 1.65) {
+        // Anchored to visible stick center + instant direction response (works on tap OR drag!)
+        this.joyPointerId = ev.pointerId;
+        this.joyOrigin = { x: this.defaultJoyX, y: this.defaultJoyY };
+        this.joyBase.setPosition(this.defaultJoyX, this.defaultJoyY).setAlpha(0.95);
+        updateStickFromPoint(x, y);
+        try { canvas.setPointerCapture(ev.pointerId); } catch {}
+      } else if (x < this.scale.width * 0.58 && y > this.scale.height * 0.22) {
+        // Floating joystick anywhere else on the lower-left play area
+        this.joyPointerId = ev.pointerId;
+        this.joyOrigin = { x, y };
+        this.joyBase.setPosition(x, y).setAlpha(0.95);
+        this.joyKnob.setPosition(x, y);
+        updateStickFromPoint(x, y);
+        try { canvas.setPointerCapture(ev.pointerId); } catch {}
+      }
+    };
+
+    const onPointerMove = (ev) => {
+      if (ev.pointerId !== this.joyPointerId) return;
+      const { x, y } = toScenePoint(ev);
+      updateStickFromPoint(x, y);
+    };
+
+    const onPointerEnd = (ev) => {
+      if (ev.pointerId === this.joyPointerId) {
         this.joyPointerId = null;
-        this.joyBase.setPosition(this.defaultJoyX, this.defaultJoyY).setAlpha(0.7);
+        this.joyActiveRing.setVisible(false);
+        this.joyBase.setPosition(this.defaultJoyX, this.defaultJoyY).setAlpha(0.78);
         this.joyKnob.setPosition(this.defaultJoyX, this.defaultJoyY);
         this.gameScene.setTouchMove(0, 0);
+        try { canvas.releasePointerCapture(ev.pointerId); } catch {}
       }
-      if (pointer.id === this.swingPointerId) {
+      if (ev.pointerId === this.swingPointerId) {
         this.swingPointerId = null;
         this.swingBtnContainer.setScale(this.joyScale || 1);
         this.gameScene.setTouchSwing(false);
+        try { canvas.releasePointerCapture(ev.pointerId); } catch {}
       }
     };
-    this.input.on('pointerup', onUp);
-    this.input.on('pointercancel', onUp);
+
+    canvas.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerEnd);
+    window.addEventListener('pointercancel', onPointerEnd);
 
     // Prevent stuck touch inputs on blur / tab switch / rotation
     this._resetTouchBound = () => this.resetTouchState();
     window.addEventListener('blur', this._resetTouchBound);
     document.addEventListener('visibilitychange', this._resetTouchBound);
+
     this.events.once('shutdown', () => {
+      canvas.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerEnd);
+      window.removeEventListener('pointercancel', onPointerEnd);
       window.removeEventListener('blur', this._resetTouchBound);
       document.removeEventListener('visibilitychange', this._resetTouchBound);
     });
@@ -514,8 +589,11 @@ export class UIScene extends Phaser.Scene {
   resetTouchState() {
     this.joyPointerId = null;
     this.swingPointerId = null;
+    if (this.joyActiveRing) {
+      this.joyActiveRing.setVisible(false);
+    }
     if (this.joyBase && Number.isFinite(this.defaultJoyX)) {
-      this.joyBase.setPosition(this.defaultJoyX, this.defaultJoyY).setAlpha(0.7);
+      this.joyBase.setPosition(this.defaultJoyX, this.defaultJoyY).setAlpha(0.78);
       this.joyKnob.setPosition(this.defaultJoyX, this.defaultJoyY);
     }
     if (this.swingBtnContainer) {
@@ -574,6 +652,7 @@ export class UIScene extends Phaser.Scene {
 
     if (this.touchEnabled && this.joyBase) {
       this.joyScale = L.touchJoy.scale;
+      this.joyRadius = L.touchJoy.radius;
       this.swingRadius = L.touchSwing.radius;
       this.defaultJoyX = L.touchJoy.x;
       this.defaultJoyY = L.touchJoy.y;
