@@ -123,4 +123,79 @@ export const CONFIG = {
   RING_COLOR: 0xffe066,
   SHIELD_RING_COLOR: 0x7ad3f0,
   HUD_BG_COLOR: '#3a2430',
+
+  // Storage keys (Playgama Bridge storage only — never localStorage)
+  STORAGE_KEYS: {
+    MUSIC_ENABLED: 'music_enabled',
+    SFX_ENABLED: 'sfx_enabled',
+  },
+
+  // Audio settings (matching AUDIO.md)
+  AUDIO: {
+    NEARBY_FULL_DIST: 300, // px: full volume within 300 px of local chef
+    NEARBY_MAX_DIST: 900, // px: fades to silent at 900 px
+    MAX_CONCURRENT_PER_KEY: 3, // max simultaneous plays of the same sound
+    MIN_INTERVAL_MS: 50, // min ms gap between plays of the same sound
+    PITCH_MIN: 0.95,
+    PITCH_MAX: 1.05,
+    MUSIC_KEY: 'music_loop',
+    KEYS: [
+      'swing',
+      'hit_1',
+      'hit_2',
+      'hit_3',
+      'collect',
+      'splat',
+      'powerup',
+      'speed',
+      'magnet',
+      'giant_pan',
+      'fire',
+      'freeze',
+      'shield',
+      'heal',
+      'defeat',
+      'respawn',
+      'button',
+      'countdown',
+      'start',
+      'win',
+      'lose',
+      'music_loop',
+    ],
+    HIT_VARIANTS: ['hit_1', 'hit_2', 'hit_3'],
+    SOUNDS: {
+      swing: { volume: 0.4, nearby: true, jitter: true },
+      hit_1: { volume: 0.8, nearby: true, jitter: true },
+      hit_2: { volume: 0.8, nearby: true, jitter: true },
+      hit_3: { volume: 0.8, nearby: true, jitter: true },
+      collect: { volume: 0.4, nearby: false, jitter: true },
+      splat: { volume: 0.5, nearby: true, jitter: false },
+      powerup: { volume: 0.6, nearby: false, jitter: false },
+      speed: { volume: 0.6, nearby: false, jitter: false },
+      magnet: { volume: 0.6, nearby: false, jitter: false },
+      giant_pan: { volume: 0.6, nearby: false, jitter: false },
+      fire: { volume: 0.6, nearby: true, jitter: false },
+      freeze: { volume: 0.6, nearby: true, jitter: false },
+      shield: { volume: 0.7, nearby: true, jitter: false },
+      heal: { volume: 0.6, nearby: false, jitter: false },
+      defeat: { volume: 0.7, nearby: true, jitter: false },
+      respawn: { volume: 0.5, nearby: false, jitter: false },
+      button: { volume: 0.5, nearby: false, jitter: false },
+      countdown: { volume: 0.6, nearby: false, jitter: false },
+      start: { volume: 0.7, nearby: false, jitter: false },
+      win: { volume: 0.8, nearby: false, jitter: false },
+      lose: { volume: 0.8, nearby: false, jitter: false },
+      music_loop: { volume: 0.35, nearby: false, jitter: false },
+    },
+    POWERUP_SOUNDS: {
+      speed: 'speed',
+      magnet: 'magnet', // magnet plays `magnet` only, not `powerup`
+      giant_pan: 'giant_pan',
+      fire: 'fire',
+      freeze: 'freeze',
+      shield: 'shield',
+      health: 'heal',
+    },
+  },
 };

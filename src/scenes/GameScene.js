@@ -28,6 +28,8 @@ export class GameScene extends Phaser.Scene {
     this.hudRefs = null;
     this.roundOverGroup = null;
     this.hudThrottle = 0;
+    this.audio = null;
+    this.audioUnlockedOnce = false;
   }
 
   init(data) {
@@ -37,6 +39,12 @@ export class GameScene extends Phaser.Scene {
   create() {
     this.session = createOfflineSession({ localId: this.localId, localName: 'You' });
     this.cameras.main.setBackgroundColor(CONFIG.HUD_BG_COLOR);
+
+    this.audio = this.registry.get('audio') || null;
+    if (this.audio) {
+      this.audio.attachScene(this);
+      this.audio.music(true);
+    }
 
     this.buildArenaWorld();
     this.buildInputs();
@@ -48,6 +56,7 @@ export class GameScene extends Phaser.Scene {
     if (localChef) {
       this.cameras.main.centerOn(localChef.x, localChef.y);
       this.mouseWorld.set(localChef.x + 120, localChef.y);
+      if (this.audio) this.audio.setListener(localChef.x, localChef.y);
     }
 
     this.scale.on('resize', this.handleResize, this);
@@ -136,11 +145,22 @@ export class GameScene extends Phaser.Scene {
     });
 
     this.input.on('pointerdown', (pointer) => {
+      if (this.audio && !this.audioUnlockedOnce) {
+        this.audioUnlockedOnce = true;
+        this.audio.unlock();
+      }
       if (pointer.leftButtonDown()) {
         this.pointerActive = true;
         this.pointerDown = true;
         this.pendingSwingClick = true;
         this.cameras.main.getWorldPoint(pointer.x, pointer.y, this.mouseWorld);
+      }
+    });
+
+    this.input.keyboard.on('keydown', () => {
+      if (this.audio && !this.audioUnlockedOnce) {
+        this.audioUnlockedOnce = true;
+        this.audio.unlock();
       }
     });
 
@@ -207,12 +227,33 @@ export class GameScene extends Phaser.Scene {
     btnBg.on('pointerdown', (pointer, lx, ly, event) => {
       event.stopPropagation();
       this.pendingSwingClick = false;
+      if (this.audio) {
+        this.audio.unlock();
+        this.audio.play('button');
+      }
       this.restartRound();
     });
     btnBg.on('pointerover', () => btnBg.setScale(0.61));
     btnBg.on('pointerout', () => btnBg.setScale(0.58));
 
     modal.add([dim, card, crown, modalTitle, modalSub, btnBg, btnText]);
+
+    // Separate Music & Effects toggle pills (vector drawn — no emoji per Playgama 4.3.2)
+    const musicBtn = this.createAudioTogglePill('BGM', () => {
+      if (!this.audio) return;
+      this.audio.unlock();
+      this.audio.setMusicEnabled(!this.audio.isMusicEnabled());
+      this.audio.play('button');
+      this.updateAudioToggles();
+    });
+    const sfxBtn = this.createAudioTogglePill('SFX', () => {
+      if (!this.audio) return;
+      this.audio.unlock();
+      const next = !this.audio.isSfxEnabled();
+      this.audio.setSfxEnabled(next);
+      if (next) this.audio.play('button');
+      this.updateAudioToggles();
+    });
 
     this.hudRefs = {
       panelBg,
@@ -231,9 +272,53 @@ export class GameScene extends Phaser.Scene {
       card,
       modalTitle,
       modalSub,
+      musicBtn,
+      sfxBtn,
     };
 
+    this.updateAudioToggles();
     this.layoutHud();
+  }
+
+  createAudioTogglePill(tag, onToggle) {
+    const container = this.add.container(0, 0).setScrollFactor(0).setDepth(105);
+    const bg = this.add.graphics();
+    const label = this.add
+      .text(0, 0, tag, {
+        fontFamily: 'Trebuchet MS, Segoe UI, system-ui, sans-serif',
+        fontSize: '13px',
+        fontStyle: 'bold',
+        color: '#fff8ec',
+        stroke: '#3a2430',
+        strokeThickness: 3,
+      })
+      .setOrigin(0.5);
+    const hit = this.add.rectangle(0, 0, 58, 30, 0x000000, 0).setInteractive({ useHandCursor: true });
+    hit.on('pointerdown', (pointer, lx, ly, event) => {
+      event.stopPropagation();
+      this.pendingSwingClick = false;
+      onToggle();
+    });
+    container.add([bg, label, hit]);
+    return { container, bg, label, tag };
+  }
+
+  updateAudioToggles() {
+    if (!this.hudRefs) return;
+    const paint = (pill, enabled) => {
+      pill.bg.clear();
+      pill.bg.fillStyle(enabled ? 0x2e8b57 : 0x6f4b56, 0.92);
+      pill.bg.lineStyle(2.5, 0x3a2430, 1);
+      pill.bg.fillRoundedRect(-29, -15, 58, 30, 12);
+      pill.bg.strokeRoundedRect(-29, -15, 58, 30, 12);
+      if (!enabled) {
+        pill.bg.lineStyle(2.5, 0xffc08a, 0.95);
+        pill.bg.lineBetween(-22, 10, 22, -10);
+      }
+      pill.label.setAlpha(enabled ? 1 : 0.72);
+    };
+    paint(this.hudRefs.musicBtn, this.audio ? this.audio.isMusicEnabled() : true);
+    paint(this.hudRefs.sfxBtn, this.audio ? this.audio.isSfxEnabled() : true);
   }
 
   layoutHud() {
@@ -286,6 +371,10 @@ export class GameScene extends Phaser.Scene {
     lbBg.fillRoundedRect(rightEdge - pad - 208, pad, 208, 146, 16);
     lbBg.strokeRoundedRect(rightEdge - pad - 208, pad, 208, 146, 16);
     lbText.setPosition(rightEdge - pad - 12, pad + 10);
+
+    // Music & Effects toggles neatly tucked below leaderboard panel
+    this.hudRefs.sfxBtn.container.setPosition(rightEdge - pad - 29, pad + 168);
+    this.hudRefs.musicBtn.container.setPosition(rightEdge - pad - 95, pad + 168);
 
     respawnText.setPosition(width * 0.5, height * 0.5);
     hintText.setPosition(width * 0.5, height - 14);
@@ -377,6 +466,9 @@ export class GameScene extends Phaser.Scene {
     if (this.hudRefs?.modal) {
       this.hudRefs.modal.setVisible(false);
     }
+    if (this.audio) {
+      this.audio.play('start');
+    }
     this.syncViews(true);
     this.updateHud();
   }
@@ -447,11 +539,27 @@ export class GameScene extends Phaser.Scene {
 
   handleSimEvents(events) {
     for (const ev of events) {
-      if (ev.type === SIM_EVENT.HIT) {
+      if (ev.type === SIM_EVENT.SWING_STARTED) {
+        if (this.audio) this.audio.play('swing', ev.x, ev.y);
+      } else if (ev.type === SIM_EVENT.INGREDIENT_COLLECTED) {
+        if (this.audio && ev.chefId === this.localId) {
+          this.audio.play('collect');
+        }
+      } else if (ev.type === SIM_EVENT.HIT) {
         this.spawnHitFx(ev.x, ev.y, 0.28);
+        if (this.audio) this.audio.play('hit', ev.x, ev.y);
       } else if (ev.type === SIM_EVENT.DEFEAT) {
         this.spawnHitFx(ev.x, ev.y, 0.52);
+        if (this.audio) this.audio.play('defeat', ev.x, ev.y);
+      } else if (ev.type === SIM_EVENT.RESPAWN) {
+        if (this.audio && ev.chefId === this.localId) {
+          this.audio.play('respawn');
+        }
       } else if (ev.type === SIM_EVENT.ROUND_OVER) {
+        if (this.audio) {
+          const youWon = ev.winnerId === this.localId;
+          this.audio.play(youWon ? 'win' : 'lose');
+        }
         this.showRoundOver(ev.ranking);
       }
     }
@@ -560,9 +668,12 @@ export class GameScene extends Phaser.Scene {
       view.hpBar.fillRoundedRect(bx, by, bw * hpRatio, bh, 3);
     }
 
-    // Smooth camera follow on local player
+    // Smooth camera follow on local player & keep spatial audio listener synced
     const localChef = this.session.getChefById(this.localId);
     if (localChef) {
+      if (this.audio) {
+        this.audio.setListener(localChef.x, localChef.y);
+      }
       if (snapCamera) {
         this.cameras.main.centerOn(localChef.x, localChef.y);
       } else {

@@ -97,6 +97,14 @@ export class BootScene extends Phaser.Scene {
         height: 128,
       });
     }
+
+    // Load all 22 audio keys as [ogg, mp3] per AUDIO.md
+    for (const key of CONFIG.AUDIO.KEYS) {
+      this.load.audio(key, [
+        `./assets/audio/${key}.ogg`,
+        `./assets/audio/${key}.mp3`,
+      ]);
+    }
   }
 
   async create() {

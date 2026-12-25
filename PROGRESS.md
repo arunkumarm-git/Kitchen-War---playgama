@@ -12,6 +12,7 @@
 - [x] Offline session abstraction (`src/net/session.js`) ready for Milestone 3 multiplayer extension.
 - [x] Phaser 4 scenes (`BootScene`, `GameScene`) using `Phaser.TintModes.FILL` (not deprecated Phaser 3 `setTintFill`), `setTileScale(0.5, 0.5)` walls, minimal HUD, respawn timer, round-over modal + Play Again.
 - [x] Passed Node simulation smoke test (full 185 s match) + 6 invariant assertions + clean `npm run build` (`756 ms`, `1.58 MB` JS / `424 KB` gzipped).
+- [x] Verified all 22 audio keys (`44` files, `.ogg` + `.mp3`, `383.3 KB`) from `AUDIO.md` exist in `assets/audio/` (zero missing); copied to `public/assets/audio/`; implemented `src/game/audio.js` with `play(key, x, y)`, `music(on)`, `mute(reason, on)`, nearby fade `300..900 px`, concurrency cap `3`, `50 ms` min gap, pitch jitter `0.95..1.05`, separate BGM/SFX toggles via Playgama Bridge storage, independent mute reasons (`platform`, `platform_pause`, `hidden`, `ad`), and first-gesture unlock.
 - [ ] Live browser smoke test & console-error check pending (Chrome remote debugging was not enabled in this session).
 
 ## Milestone 2 — Juice, UI, Power-ups, Obstacles, Audio & Touch
