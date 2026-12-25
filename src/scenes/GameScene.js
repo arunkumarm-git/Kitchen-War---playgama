@@ -593,9 +593,18 @@ export class GameScene extends Phaser.Scene {
         case SIM_EVENT.INGREDIENT_COLLECTED:
           if (ev.chefId === this.localId) {
             if (this.audio) this.audio.play(ev.isLucky ? 'powerup' : 'collect');
-            const msg = ev.isLucky ? `+${ev.points} LUCKY!` : `+${ev.points}`;
-            const col = ev.isLucky ? '#80deea' : ev.isGolden ? '#ffd54f' : '#ffffff';
-            this.spawnPopup(ev.x, ev.y - 16, msg, col, ev.isLucky ? 26 : ev.isGolden ? 24 : 18);
+            const healTag = ev.healed > 0 ? `  +${ev.healed} HP` : '';
+            const msg = ev.isLucky
+              ? `+${ev.points} LUCKY!${healTag}`
+              : `+${ev.points}${healTag}`;
+            const col = ev.isLucky
+              ? '#80deea'
+              : ev.isGolden
+              ? '#ffd54f'
+              : ev.healed > 0
+              ? '#86efac'
+              : '#ffffff';
+            this.spawnPopup(ev.x, ev.y - 16, msg, col, ev.isLucky ? 25 : ev.isGolden ? 23 : 18);
           }
           break;
         case SIM_EVENT.POWERUP_COLLECTED: {
@@ -611,6 +620,12 @@ export class GameScene extends Phaser.Scene {
         }
         case SIM_EVENT.FREEZE_WAVE:
           this.spawnFreezeWave(ev.x, ev.y, ev.radius);
+          if (Array.isArray(ev.targets)) {
+            for (const t of ev.targets) {
+              this.spawnPopup(t.x, t.y - 46, 'FROZEN!', '#80deea', 21);
+              this.spawnHitFx(t.x, t.y, 0.34, 0x80deea);
+            }
+          }
           break;
         case SIM_EVENT.SHIELD_BLOCKED:
           this.spawnHitFx(ev.x, ev.y, 0.34, CONFIG.SHIELD_RING_COLOR);
@@ -890,7 +905,7 @@ export class GameScene extends Phaser.Scene {
         chef.spawnProtect > 0 ? 0.72 + Math.sin(elapsed * 20) * 0.2 : 1
       );
 
-      // Magnet / Fire ambient ring
+      // Magnet / Fire / Freeze ambient rings
       view.aura.clear();
       if (chef.magnetTimer > 0) {
         view.aura.lineStyle(3, CONFIG.MAGNET_RING_COLOR, 0.45 + Math.sin(elapsed * 8) * 0.15);
@@ -899,6 +914,13 @@ export class GameScene extends Phaser.Scene {
       if (chef.fireTimer > 0) {
         view.aura.lineStyle(4, 0xff7043, 0.6);
         view.aura.strokeCircle(chef.x, chef.y, CONFIG.CHEF_RADIUS + 18 + Math.sin(elapsed * 14) * 3);
+      }
+      if (chef.freezeTimer > 0) {
+        // Crisp icy block halo so frozen enemies read unmistakably on any chef color
+        view.aura.fillStyle(0x7ad3f0, 0.28);
+        view.aura.fillCircle(chef.x, chef.y, CONFIG.CHEF_RADIUS + 18);
+        view.aura.lineStyle(4, 0xe0f7fa, 0.92);
+        view.aura.strokeCircle(chef.x, chef.y, CONFIG.CHEF_RADIUS + 18);
       }
 
       // Pan pose + Giant Pan / equipped cosmetic pan finish tint

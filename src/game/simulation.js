@@ -424,18 +424,36 @@ export function createSimulation({
         break;
       case 'freeze': {
         const rSq = CONFIG.POWERUPS.FREEZE_WAVE_RADIUS * CONFIG.POWERUPS.FREEZE_WAVE_RADIUS;
+        const frozenTargets = [];
+        let closestEnemy = null;
+        let closestDSq = Infinity;
+
         for (const other of state.chefs) {
           if (!other.alive || other.id === chef.id) continue;
-          if (distSq(chef.x, chef.y, other.x, other.y) <= rSq) {
+          const d = distSq(chef.x, chef.y, other.x, other.y);
+          if (d < closestDSq) {
+            closestDSq = d;
+            closestEnemy = other;
+          }
+          if (d <= rSq) {
             other.freezeTimer = CONFIG.POWERUPS.FREEZE_DURATION;
+            frozenTargets.push({ id: other.id, x: other.x, y: other.y });
           }
         }
+
+        // Always freeze at least the single closest living enemy even if outside the wave radius
+        if (frozenTargets.length === 0 && closestEnemy) {
+          closestEnemy.freezeTimer = CONFIG.POWERUPS.FREEZE_DURATION;
+          frozenTargets.push({ id: closestEnemy.id, x: closestEnemy.x, y: closestEnemy.y });
+        }
+
         events.push({
           type: SIM_EVENT.FREEZE_WAVE,
           chefId: chef.id,
           x: chef.x,
           y: chef.y,
           radius: CONFIG.POWERUPS.FREEZE_WAVE_RADIUS,
+          targets: frozenTargets,
         });
         break;
       }
@@ -818,6 +836,20 @@ export function createSimulation({
           : CONFIG.INGREDIENT_PICKUP_BONUS;
         pickedBy.score += pts;
         if (state.rushActive) pickedBy.rushScore += pts;
+
+        // Tiny heal when picking up ingredients while damaged
+        let healed = 0;
+        if (pickedBy.hp < pickedBy.maxHp) {
+          const healAmt = ing.isLucky
+            ? CONFIG.LUCKY_INGREDIENT_HEAL_AMOUNT
+            : ing.isGolden
+            ? CONFIG.GOLDEN_INGREDIENT_HEAL_AMOUNT
+            : CONFIG.INGREDIENT_HEAL_AMOUNT;
+          const nextHp = Math.min(pickedBy.maxHp, pickedBy.hp + healAmt);
+          healed = Math.round(nextHp - pickedBy.hp);
+          pickedBy.hp = nextHp;
+        }
+
         pickedBy.ingredientsCount += 1;
         pickedBy.totalIngredientsPicked += 1;
         if (ing.isLucky) pickedBy.luckyPicked += 1;
@@ -835,6 +867,7 @@ export function createSimulation({
           isGolden: ing.isGolden,
           isLucky: ing.isLucky,
           points: pts,
+          healed,
           x: ing.x,
           y: ing.y,
         });

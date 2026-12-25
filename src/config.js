@@ -80,6 +80,9 @@ export const CONFIG = {
   INGREDIENT_RADIUS: 22,
   INGREDIENT_DISPLAY_SIZE: 48,
   INGREDIENT_PICKUP_BONUS: 1,
+  INGREDIENT_HEAL_AMOUNT: 4, // tiny heal when damaged
+  GOLDEN_INGREDIENT_HEAL_AMOUNT: 6,
+  LUCKY_INGREDIENT_HEAL_AMOUNT: 10,
   INGREDIENT_PAN_GROWTH: 0.03,
   TARGET_INGREDIENTS: 72,
   RUSH_TARGET_INGREDIENTS: 92,
@@ -124,8 +127,8 @@ export const CONFIG = {
     FIRE_PATCH_LIFETIME: 3.2,
     FIRE_TICK_DAMAGE: 10,
     FIRE_TICK_INTERVAL: 0.45,
-    FREEZE_WAVE_RADIUS: 350,
-    FREEZE_SLOW_MULT: 0.5,
+    FREEZE_WAVE_RADIUS: 520, // wide wave + always freezes closest enemy even if further away
+    FREEZE_SLOW_MULT: 0.08, // near-complete freeze for unmistakable impact
     FREEZE_DURATION: 3.0,
     HEALTH_AMOUNT: 40,
   },
