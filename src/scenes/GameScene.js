@@ -4,7 +4,7 @@ import { MATCH_PHASE, OBSTACLE_TYPES, SIM_EVENT } from '../game/constants.js';
 import { distSq, getPanReach, getPanWorldPose } from '../game/collision.js';
 import { getCosmeticById } from '../game/cosmetics.js';
 import { createOfflineSession } from '../net/session.js';
-import { isTouchDevice } from '../net/bridge.js';
+import { isTouchDevice, vibrate } from '../net/bridge.js';
 
 const POWERUP_COLORS = {
   speed: 0x29b6f6,
@@ -40,8 +40,9 @@ export class GameScene extends Phaser.Scene {
     this.pointerActive = false;
     this.pointerDown = false;
     this.pendingSwingClick = false;
+    this.pendingDashClick = false;
     this.touchEnabled = false;
-    this.touchInput = { active: false, mx: 0, my: 0, swing: false, swingPending: false };
+    this.touchInput = { active: false, mx: 0, my: 0, swing: false, swingPending: false, dashPending: false };
 
     this.crownSprite = null;
     this.rushOverlay = null;
@@ -58,7 +59,7 @@ export class GameScene extends Phaser.Scene {
   create() {
     this.profileService = this.registry.get('profileService') || null;
     this.touchEnabled = isTouchDevice();
-    this.touchInput = { active: this.touchEnabled, mx: 0, my: 0, swing: false, swingPending: false };
+    this.touchInput = { active: this.touchEnabled, mx: 0, my: 0, swing: false, swingPending: false, dashPending: false };
     const profile = this.profileService?.profile || null;
     this.localCosmetics = {
       pan: getCosmeticById('pan', profile?.equipped?.pan || 'iron'),
@@ -142,6 +143,10 @@ export class GameScene extends Phaser.Scene {
           this.session.state.timeRemaining = t;
         },
         spawnPowerupAt: (type, x, y) => this.session.spawnPowerupAt(type, x, y),
+        triggerStoveFlare: () => {
+          this.session.state.stoveFlareState = 'idle';
+          this.session.state.stoveFlareTimer = 0.01;
+        },
         returnToMenu: () => this.returnToMenu(),
       };
     }
@@ -164,11 +169,16 @@ export class GameScene extends Phaser.Scene {
     this.touchInput.swing = !!down;
   }
 
+  setTouchDash() {
+    this.touchInput.dashPending = true;
+  }
+
   resetTouchInput() {
     this.touchInput.mx = 0;
     this.touchInput.my = 0;
     this.touchInput.swing = false;
     this.touchInput.swingPending = false;
+    this.touchInput.dashPending = false;
   }
 
   buildArenaWorld() {
@@ -232,9 +242,16 @@ export class GameScene extends Phaser.Scene {
 
       if (ob.type === OBSTACLE_TYPES.STOVE) {
         const glow = this.add.graphics().setDepth(13);
-        glow.fillStyle(0xff5722, 0.25);
-        glow.fillRoundedRect(ob.x - ob.hw - 6, ob.y - ob.hh - 6, ob.hw * 2 + 12, ob.hh * 2 + 12, 18);
-        this.stoveGlows.push({ glow, phase: Math.random() * Math.PI * 2 });
+        const flareAura = this.add.graphics().setDepth(4);
+        this.stoveGlows.push({
+          glow,
+          flareAura,
+          x: ob.x,
+          y: ob.y,
+          hw: ob.hw,
+          hh: ob.hh,
+          phase: Math.random() * Math.PI * 2,
+        });
       } else if (ob.type === OBSTACLE_TYPES.POT) {
         sprite.setAlpha(0.96);
         const bubble = this.add.graphics().setDepth(4);
@@ -260,6 +277,7 @@ export class GameScene extends Phaser.Scene {
       arrowLeft: Phaser.Input.Keyboard.KeyCodes.LEFT,
       arrowRight: Phaser.Input.Keyboard.KeyCodes.RIGHT,
       swing: Phaser.Input.Keyboard.KeyCodes.SPACE,
+      dash: Phaser.Input.Keyboard.KeyCodes.SHIFT,
     });
 
     this.input.on('pointermove', (pointer) => {
@@ -274,7 +292,9 @@ export class GameScene extends Phaser.Scene {
         this.audio.unlock();
       }
       if (this.touchEnabled || this.touchInput.active) return;
-      if (pointer.leftButtonDown()) {
+      if (pointer.rightButtonDown()) {
+        this.pendingDashClick = true;
+      } else if (pointer.leftButtonDown()) {
         this.pointerActive = true;
         this.pointerDown = true;
         this.pendingSwingClick = true;
@@ -340,8 +360,10 @@ export class GameScene extends Phaser.Scene {
     const localChef = this.session.getChefById(this.localId);
     if (!localChef || !localChef.alive || this.session.state.phase === MATCH_PHASE.ROUND_OVER) {
       this.pendingSwingClick = false;
+      this.pendingDashClick = false;
       this.touchInput.swingPending = false;
-      return { mx: 0, my: 0, angle: localChef ? localChef.angle : 0, swing: false };
+      this.touchInput.dashPending = false;
+      return { mx: 0, my: 0, angle: localChef ? localChef.angle : 0, swing: false, dash: false };
     }
 
     // Touch input path (with auto-aim at nearest chef)
@@ -350,10 +372,12 @@ export class GameScene extends Phaser.Scene {
       const my = this.touchInput.my;
       const angle = this.findTouchAutoAimAngle(localChef);
       const swing = this.touchInput.swingPending || this.touchInput.swing;
+      const dash = this.touchInput.dashPending;
       this.touchInput.swingPending = false;
+      this.touchInput.dashPending = false;
       if (Math.hypot(mx, my) > 0.15) this.hasMovedOnce = true;
       if (swing) this.hasSwungOnce = true;
-      return { mx, my, angle, swing };
+      return { mx, my, angle, swing, dash };
     }
 
     const pointer = this.input.activePointer;
@@ -402,10 +426,13 @@ export class GameScene extends Phaser.Scene {
       this.keys.swing.isDown;
     this.pendingSwingClick = false;
 
+    const dash = this.pendingDashClick || Phaser.Input.Keyboard.JustDown(this.keys.dash);
+    this.pendingDashClick = false;
+
     if (Math.hypot(mx, my) > 0.15) this.hasMovedOnce = true;
     if (swing) this.hasSwungOnce = true;
 
-    return { mx, my, angle, swing };
+    return { mx, my, angle, swing, dash };
   }
 
   restartRound() {
@@ -590,6 +617,45 @@ export class GameScene extends Phaser.Scene {
         case SIM_EVENT.SWING_STARTED:
           if (this.audio) this.audio.play('swing', ev.x, ev.y);
           break;
+        case SIM_EVENT.PAN_CLASH: {
+          this.spawnHitFx(ev.x, ev.y, 0.48, 0xffe066);
+          const ring = this.add.graphics().setPosition(ev.x, ev.y).setDepth(CONFIG.PAN_DEPTH + 7);
+          ring.lineStyle(6, 0xfff8e1, 0.95).strokeCircle(0, 0, 26);
+          this.tweens.add({ targets: ring, scale: 1.9, alpha: 0, duration: 260, onComplete: () => ring.destroy() });
+          this.spawnPopup(ev.x, ev.y - 26, 'CLANK!', '#ffe066', 25);
+          if (this.audio) this.audio.play('shield', ev.x, ev.y);
+          if (ev.aId === this.localId || ev.bId === this.localId) {
+            this.hitstopTimer = Math.max(this.hitstopTimer, 0.04);
+            this.cameras.main.shake(130, 0.006);
+            vibrate(35);
+          }
+          break;
+        }
+        case SIM_EVENT.DASH_STARTED: {
+          const dRing = this.add.graphics().setPosition(ev.x, ev.y).setDepth(CONFIG.CHEF_DEPTH - 2);
+          dRing.lineStyle(5, 0xffe066, 0.85).strokeCircle(0, 0, CONFIG.CHEF_RADIUS + 8);
+          this.tweens.add({ targets: dRing, scale: 1.7, alpha: 0, duration: 240, onComplete: () => dRing.destroy() });
+          if (this.audio && ev.chefId === this.localId) {
+            this.audio.play('speed');
+            vibrate(15);
+          }
+          break;
+        }
+        case SIM_EVENT.SNACK_COMBO:
+          if (ev.chefId === this.localId) {
+            this.spawnPopup(ev.x, ev.y - 34, `${ev.count}x SNACK! +15% SPD`, '#86efac', 21);
+            if (this.audio) this.audio.play('speed');
+            vibrate(20);
+          }
+          break;
+        case SIM_EVENT.STOVE_FLARE_WARN:
+          this.events.emit('hud:banner', { text: 'STOVES HEATING UP!', color: '#ffb02e' });
+          if (this.audio) this.audio.play('countdown');
+          break;
+        case SIM_EVENT.STOVE_FLARE_START:
+          this.events.emit('hud:banner', { text: 'STOVE FLARE!', color: '#ff5252' });
+          if (this.audio) this.audio.play('fire');
+          break;
         case SIM_EVENT.INGREDIENT_COLLECTED:
           if (ev.chefId === this.localId) {
             if (this.audio) this.audio.play(ev.isLucky ? 'powerup' : 'collect');
@@ -653,6 +719,12 @@ export class GameScene extends Phaser.Scene {
               ev.victimId === this.localId ? '#ff5252' : isCrit ? '#ffd54f' : '#ffe066',
               isCrit ? 26 : 21
             );
+            if (ev.victimId === this.localId) {
+              this.events.emit('hud:local_damage');
+              vibrate(isCrit ? 40 : 25);
+            } else {
+              vibrate(isCrit ? 35 : 20);
+            }
           }
           break;
         }
@@ -660,25 +732,38 @@ export class GameScene extends Phaser.Scene {
           this.spawnHitFx(ev.x, ev.y, 0.24, 0xff7043);
           if (this.audio) this.audio.play('fire', ev.x, ev.y);
           if (ev.chefId === this.localId) {
-            this.spawnPopup(ev.x, ev.y - 22, `-${ev.damage}`, '#ff7043', 19);
+            this.spawnPopup(ev.x, ev.y - 22, ev.flare ? `FLARE -${ev.damage}` : `-${ev.damage}`, '#ff7043', 19);
             this.cameras.main.shake(80, 0.0035);
+            this.events.emit('hud:local_damage');
+            vibrate(25);
           }
           break;
         case SIM_EVENT.FIRE_TICK:
           if (ev.chefId === this.localId) {
             this.spawnPopup(ev.x, ev.y - 22, `-${ev.damage}`, '#ff8a34', 18);
+            this.events.emit('hud:local_damage');
           }
           break;
         case SIM_EVENT.DEFEAT:
           this.spawnHitFx(ev.x, ev.y, 0.56);
           this.spawnSplat(ev.x, ev.y, true, ev.attackerId === this.localId);
           if (this.audio) this.audio.play('defeat', ev.x, ev.y);
+          this.events.emit('hud:kill_feed', {
+            attackerName: ev.attackerName,
+            victimName: ev.victimName,
+            cause: ev.cause || 'pan',
+            isLocalAttacker: ev.attackerId === this.localId,
+            isLocalVictim: ev.victimId === this.localId,
+          });
           if (ev.attackerId === this.localId) {
             this.hitstopTimer = Math.max(this.hitstopTimer, CONFIG.HITSTOP_DEFEAT_SEC);
             this.cameras.main.shake(CONFIG.SHAKE_DEFEAT_MS, CONFIG.SHAKE_DEFEAT_INTENSITY);
             this.spawnPopup(ev.x, ev.y - 28, `+${CONFIG.KILL_SCORE} KO!`, '#ffe066', 28);
+            vibrate(50);
           } else if (ev.victimId === this.localId) {
             this.cameras.main.shake(CONFIG.SHAKE_DEFEAT_MS, CONFIG.SHAKE_DEFEAT_INTENSITY);
+            this.events.emit('hud:local_damage');
+            vibrate(60);
           }
           break;
         case SIM_EVENT.STREAK:
@@ -724,9 +809,69 @@ export class GameScene extends Phaser.Scene {
     const state = this.session.state;
     const elapsed = state.elapsed;
 
-    // Obstacle ambient animation
+    // Check live in-match achievement unlocks (idempotent — never double-grants!)
+    if (this.profileService && localChef) {
+      const checkAch = (id, cond) => {
+        if (!cond) return;
+        const unlocked = this.profileService.unlockLiveAchievement(id);
+        if (unlocked) {
+          this.events.emit('hud:achievement', unlocked);
+          if (this.audio) this.audio.play('powerup');
+        }
+      };
+      checkAch('first_ko', localChef.kills >= 1);
+      checkAch('giant_chef', localChef.maxPanScale >= 2.0);
+      checkAch('rush_hero', localChef.rushScore >= 60);
+      checkAch(
+        'master_collect',
+        this.profileService.profile.totalIngredients + localChef.totalIngredientsPicked >= 250
+      );
+    }
+
+    // Obstacle ambient animation + Flaring Stove telegraph & heat aura
+    const flare = state.stoveFlareState || 'idle';
     for (const st of this.stoveGlows) {
-      st.glow.setAlpha(0.45 + Math.sin(elapsed * 5 + st.phase) * 0.35);
+      st.glow.clear();
+      st.flareAura.clear();
+      if (flare === 'warn') {
+        const pulse = 0.55 + Math.sin(elapsed * 22 + st.phase) * 0.4;
+        st.glow.fillStyle(0xffb02e, 0.36 * pulse);
+        st.glow.fillRoundedRect(st.x - st.hw - 8, st.y - st.hh - 8, st.hw * 2 + 16, st.hh * 2 + 16, 18);
+        const pad = CONFIG.STOVE_FLARE_EXTRA_RADIUS + 14;
+        st.flareAura.lineStyle(5, 0xffb02e, 0.85 * pulse);
+        st.flareAura.strokeRoundedRect(
+          st.x - st.hw - pad,
+          st.y - st.hh - pad,
+          (st.hw + pad) * 2,
+          (st.hh + pad) * 2,
+          28
+        );
+      } else if (flare === 'active') {
+        const pulse = 0.72 + Math.sin(elapsed * 18 + st.phase) * 0.25;
+        st.glow.fillStyle(0xff3d00, 0.45 * pulse);
+        st.glow.fillRoundedRect(st.x - st.hw - 10, st.y - st.hh - 10, st.hw * 2 + 20, st.hh * 2 + 20, 18);
+        const pad = CONFIG.STOVE_FLARE_EXTRA_RADIUS + 12;
+        st.flareAura.fillStyle(0xff5722, 0.3 * pulse);
+        st.flareAura.fillRoundedRect(
+          st.x - st.hw - pad,
+          st.y - st.hh - pad,
+          (st.hw + pad) * 2,
+          (st.hh + pad) * 2,
+          28
+        );
+        st.flareAura.lineStyle(4, 0xffd54f, 0.9 * pulse);
+        st.flareAura.strokeRoundedRect(
+          st.x - st.hw - pad,
+          st.y - st.hh - pad,
+          (st.hw + pad) * 2,
+          (st.hh + pad) * 2,
+          28
+        );
+      } else {
+        const alpha = 0.45 + Math.sin(elapsed * 5 + st.phase) * 0.35;
+        st.glow.fillStyle(0xff5722, 0.22 * alpha);
+        st.glow.fillRoundedRect(st.x - st.hw - 6, st.y - st.hh - 6, st.hw * 2 + 12, st.hh * 2 + 12, 18);
+      }
     }
     for (const pb of this.potBubbles) {
       const b = pb.bubble;
@@ -1017,19 +1162,20 @@ export class GameScene extends Phaser.Scene {
       this.handleSimEvents(events);
     }
 
-    // Subtle speed boost afterimage ghosts
+    // Subtle speed boost / dash afterimage ghosts
     this.speedEchoTimer += frameDt;
-    if (this.speedEchoTimer >= 0.08) {
+    if (this.speedEchoTimer >= 0.055) {
       this.speedEchoTimer = 0;
       for (const chef of this.session.state.chefs) {
-        if (!chef.alive || !chef.moving || chef.speedTimer <= 0) continue;
+        if (!chef.alive || !chef.moving || (chef.speedTimer <= 0 && chef.dashTimer <= 0 && chef.snackSpeedTimer <= 0)) continue;
+        const tint = chef.dashTimer > 0 ? 0xffe066 : chef.snackSpeedTimer > 0 ? 0x86efac : 0x29b6f6;
         const ghost = this.add
           .image(chef.x, chef.y, `chef_${chef.id}`)
           .setDisplaySize(CONFIG.CHEF_DISPLAY_SIZE, CONFIG.CHEF_DISPLAY_SIZE)
           .setRotation(chef.angle)
-          .setTint(0x29b6f6)
+          .setTint(tint)
           .setTintMode(Phaser.TintModes.FILL)
-          .setAlpha(0.32)
+          .setAlpha(chef.dashTimer > 0 ? 0.45 : 0.28)
           .setDepth(CONFIG.CHEF_DEPTH - 4);
         this.tweens.add({
           targets: ghost,

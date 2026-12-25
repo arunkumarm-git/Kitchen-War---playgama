@@ -1,7 +1,7 @@
 import Phaser from 'phaser';
 import { CONFIG } from '../config.js';
 import { CUISINES, makeChef } from '../game/chef.js';
-import { COSMETICS } from '../game/cosmetics.js';
+import { COSMETICS, getCosmeticById } from '../game/cosmetics.js';
 import {
   ACHIEVEMENT_DEFS,
   DAILY_REWARD_DEFS,
@@ -208,6 +208,7 @@ export class MenuUIScene extends Phaser.Scene {
         storageSet([CONFIG.STORAGE_KEYS.PREFERRED_CUISINE], [nextCuisine || '']);
         this.refreshCuisineSelection();
         this.refreshDynamicLabels();
+        this.refreshChefPreview();
       });
 
       btn.add([bg, visual, hit]);
@@ -216,8 +217,32 @@ export class MenuUIScene extends Phaser.Scene {
     });
     this.refreshCuisineSelection();
 
-    // Main PLAY button
-    this.playBtn = this.add.container(0, 78);
+    // Live customized chef preview stage (equipped cuisine + ring + pan finish + splat dot)
+    this.previewStage = this.add.container(-164, 78);
+    const stageBg = this.add.graphics();
+    stageBg.fillStyle(0xf3dfc0, 0.94).lineStyle(3.5, 0x3a2430, 1);
+    stageBg.fillCircle(0, 0, 42).strokeCircle(0, 0, 42);
+    this.previewRing = this.add.graphics();
+    this.previewSplatDot = this.add.circle(28, -26, 9, 0xd8574a).setStrokeStyle(2.5, 0x3a2430);
+    this.previewChef = this.add.image(-2, 0, 'chef_player_local').setDisplaySize(54, 54).setRotation(-0.2);
+    this.previewPan = this.add
+      .image(8, 16, 'pan')
+      .setOrigin(CONFIG.PAN_SVG.PIVOT_X / CONFIG.PAN_SVG.WIDTH, CONFIG.PAN_SVG.PIVOT_Y / CONFIG.PAN_SVG.HEIGHT)
+      .setScale(0.16)
+      .setRotation(0.2);
+    this.previewStage.add([stageBg, this.previewRing, this.previewChef, this.previewPan, this.previewSplatDot]);
+    this.tweens.add({
+      targets: this.previewPan,
+      rotation: { from: 0.35, to: -0.65 },
+      duration: 900,
+      yoyo: true,
+      repeat: -1,
+      ease: 'Sine.easeInOut',
+    });
+    this.refreshChefPreview();
+
+    // Main PLAY button (balanced neatly beside the live chef preview!)
+    this.playBtn = this.add.container(36, 78);
     const pImg = this.add.image(0, 0, 'ui_button').setScale(0.62).setInteractive({ useHandCursor: true });
     const pTxt = this.add
       .text(0, -4, 'PLAY', {
@@ -265,6 +290,7 @@ export class MenuUIScene extends Phaser.Scene {
       this.statsText,
       this.cuisineLabel,
       this.cuisineRow,
+      this.previewStage,
       this.playBtn,
       this.questTeaser,
     ]);
@@ -329,8 +355,8 @@ export class MenuUIScene extends Phaser.Scene {
 
     const touch = isTouchDevice();
     const copy = touch
-      ? 'Left thumb moves  •  Right button swings (auto-aim)'
-      : 'Mouse (or WASD) to move  •  Click / Space to swing';
+      ? 'Left thumb moves  •  Right buttons: SWING & DASH'
+      : 'Mouse/WASD: move  •  Click/Space: swing  •  Shift/Right-Click: dash';
     this.hintText = this.add
       .text(0, 0, copy, {
         fontFamily: FONT,
@@ -772,6 +798,7 @@ export class MenuUIScene extends Phaser.Scene {
           const res = ps.selectCosmetic(this.activeStyleSlot, item.id);
           if (res.ok && this.audio) this.audio.play('powerup');
           this.refreshDynamicLabels();
+          this.refreshChefPreview();
           this.renderHubContent();
         })
       );
@@ -984,6 +1011,36 @@ export class MenuUIScene extends Phaser.Scene {
       item.bg.fillCircle(0, 0, 23);
       item.bg.strokeCircle(0, 0, 23);
       item.btn.setScale(selected ? 1.1 : 1.0);
+    }
+  }
+
+  async refreshChefPreview() {
+    if (!this.previewChef || !this.previewRing || !this.previewPan) return;
+    const profile = this.profileService?.profile || null;
+    const panCos = getCosmeticById('pan', profile?.equipped?.pan || 'iron');
+    const ringCos = getCosmeticById('ring', profile?.equipped?.ring || 'sunbeam');
+    const splatCos = getCosmeticById('splat', profile?.equipped?.splat || 'classic');
+
+    this.previewRing.clear();
+    this.previewRing.lineStyle(5, ringCos?.color || CONFIG.RING_COLOR, 1);
+    this.previewRing.strokeCircle(0, 0, 32);
+
+    if (panCos?.tint) {
+      this.previewPan.setTint(panCos.tint).setTintMode(Phaser.TintModes.MULTIPLY);
+    } else {
+      this.previewPan.clearTint().setTintMode(Phaser.TintModes.MULTIPLY);
+    }
+    this.previewSplatDot.setFillStyle(splatCos?.tint || 0xd8574a, 1);
+
+    const preferred = this.registry.get('preferredCuisine') || null;
+    try {
+      const art = makeChef('player_local', preferred || undefined);
+      await loadSvgDataUrlTexture(this, 'chef_player_local', art.url, true);
+      if (this.previewChef && this.previewChef.active) {
+        this.previewChef.setTexture('chef_player_local').setDisplaySize(54, 54);
+      }
+    } catch {
+      // Keep previous texture cleanly
     }
   }
 

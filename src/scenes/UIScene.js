@@ -34,6 +34,9 @@ export class UIScene extends Phaser.Scene {
     this.joyPointerId = null;
     this.joyOrigin = { x: 0, y: 0 };
     this.swingPointerId = null;
+    this.dashPointerId = null;
+    this.damageFlashAlpha = 0;
+    this.killFeedItems = [];
     this.onboardingDismissed = false;
     this.pendingChest = null;
     this.chestOpened = false;
@@ -68,7 +71,11 @@ export class UIScene extends Phaser.Scene {
 
     this.gameScene.events.on('hud:countdown', this.showCountdown, this);
     this.gameScene.events.on('hud:rush', this.showRushBanner, this);
+    this.gameScene.events.on('hud:banner', this.showCustomBanner, this);
     this.gameScene.events.on('hud:streak', this.showStreakBanner, this);
+    this.gameScene.events.on('hud:kill_feed', this.pushKillFeed, this);
+    this.gameScene.events.on('hud:local_damage', this.triggerDamageFlash, this);
+    this.gameScene.events.on('hud:achievement', this.showAchievementToast, this);
     this.gameScene.events.on('hud:round_over', this.showRoundOver, this);
     this.gameScene.events.on('hud:reset', this.handleRoundReset, this);
 
@@ -78,7 +85,11 @@ export class UIScene extends Phaser.Scene {
       if (this.gameScene?.events) {
         this.gameScene.events.off('hud:countdown', this.showCountdown, this);
         this.gameScene.events.off('hud:rush', this.showRushBanner, this);
+        this.gameScene.events.off('hud:banner', this.showCustomBanner, this);
         this.gameScene.events.off('hud:streak', this.showStreakBanner, this);
+        this.gameScene.events.off('hud:kill_feed', this.pushKillFeed, this);
+        this.gameScene.events.off('hud:local_damage', this.triggerDamageFlash, this);
+        this.gameScene.events.off('hud:achievement', this.showAchievementToast, this);
         this.gameScene.events.off('hud:round_over', this.showRoundOver, this);
         this.gameScene.events.off('hud:reset', this.handleRoundReset, this);
       }
@@ -259,6 +270,31 @@ export class UIScene extends Phaser.Scene {
       })
       .setOrigin(0.5)
       .setVisible(false);
+
+    // Full-screen non-interactive damage flash & low-HP vignette
+    this.vignetteG = this.add.graphics().setDepth(-5);
+
+    // 2-line live Kill Feed ticker
+    this.killFeedTexts = [
+      this.add.text(0, 0, '', { fontFamily: FONT, fontSize: '12px', fontStyle: 'bold', color: '#fff8ec', stroke: '#3a2430', strokeThickness: 3 }).setOrigin(0.5, 0).setVisible(false),
+      this.add.text(0, 0, '', { fontFamily: FONT, fontSize: '12px', fontStyle: 'bold', color: '#fff8ec', stroke: '#3a2430', strokeThickness: 3 }).setOrigin(0.5, 0).setVisible(false),
+    ];
+
+    // Live in-match Achievement slide-in toast
+    this.achToast = this.add.container(0, -70).setDepth(180).setVisible(false);
+    const aBg = this.add.graphics();
+    aBg.fillStyle(0x2a1822, 0.94).lineStyle(3, 0xffe066, 1);
+    aBg.fillRoundedRect(-155, -24, 310, 48, 14).strokeRoundedRect(-155, -24, 310, 48, 14);
+    const aIcon = this.add.image(-124, 0, 'ui_crown').setDisplaySize(26, 26);
+    this.achToastText = this.add
+      .text(-100, 0, '', {
+        fontFamily: FONT,
+        fontSize: '13px',
+        fontStyle: 'bold',
+        color: '#ffe066',
+      })
+      .setOrigin(0, 0.5);
+    this.achToast.add([aBg, aIcon, this.achToastText]);
   }
 
   buildRoundOverModal() {
@@ -455,6 +491,24 @@ export class UIScene extends Phaser.Scene {
     this.swingCdArc = this.add.graphics();
     this.swingBtnContainer.add([sb, sp, sTxt, this.swingCdArc]);
 
+    // Small circular DASH button above/beside SWING
+    this.dashBtnContainer = this.add.container(0, 0).setDepth(42);
+    const db = this.add.graphics();
+    db.fillStyle(0x29b6f6, 0.9).fillCircle(0, 0, CONFIG.TOUCH_DASH_RADIUS);
+    db.lineStyle(4, 0x3a2430, 1).strokeCircle(0, 0, CONFIG.TOUCH_DASH_RADIUS);
+    const dTxt = this.add
+      .text(0, 0, 'DASH', {
+        fontFamily: FONT,
+        fontSize: '11px',
+        fontStyle: 'bold',
+        color: '#fff8ec',
+        stroke: '#3a2430',
+        strokeThickness: 3,
+      })
+      .setOrigin(0.5);
+    this.dashCdArc = this.add.graphics();
+    this.dashBtnContainer.add([db, dTxt, this.dashCdArc]);
+
     // Use native DOM PointerEvents + setPointerCapture directly on the canvas so
     // mouse testing (?touch=1), DevTools touch emulation, Android & iOS multi-touch
     // all work reliably — never dropping moves or getting stuck outside the canvas.
@@ -512,6 +566,19 @@ export class UIScene extends Phaser.Scene {
       const sy = this.swingBtnContainer.y;
       const swingHitR = (this.swingRadius || CONFIG.TOUCH_SWING_RADIUS) + 28;
 
+      if (this.dashBtnContainer) {
+        const dxB = this.dashBtnContainer.x;
+        const dyB = this.dashBtnContainer.y;
+        const dashHitR = (this.dashRadius || CONFIG.TOUCH_DASH_RADIUS) + 18;
+        if (Math.hypot(x - dxB, y - dyB) <= dashHitR && this.dashPointerId === null) {
+          this.dashPointerId = ev.pointerId;
+          this.dashBtnContainer.setScale((this.joyScale || 1) * 0.88);
+          this.gameScene.setTouchDash();
+          try { canvas.setPointerCapture(ev.pointerId); } catch {}
+          return;
+        }
+      }
+
       if (Math.hypot(x - sx, y - sy) <= swingHitR && this.swingPointerId === null) {
         this.swingPointerId = ev.pointerId;
         this.swingBtnContainer.setScale((this.joyScale || 1) * 0.9);
@@ -564,6 +631,11 @@ export class UIScene extends Phaser.Scene {
         this.gameScene.setTouchSwing(false);
         try { canvas.releasePointerCapture(ev.pointerId); } catch {}
       }
+      if (ev.pointerId === this.dashPointerId) {
+        this.dashPointerId = null;
+        if (this.dashBtnContainer) this.dashBtnContainer.setScale(this.joyScale || 1);
+        try { canvas.releasePointerCapture(ev.pointerId); } catch {}
+      }
     };
 
     canvas.addEventListener('pointerdown', onPointerDown);
@@ -589,6 +661,7 @@ export class UIScene extends Phaser.Scene {
   resetTouchState() {
     this.joyPointerId = null;
     this.swingPointerId = null;
+    this.dashPointerId = null;
     if (this.joyActiveRing) {
       this.joyActiveRing.setVisible(false);
     }
@@ -598,6 +671,9 @@ export class UIScene extends Phaser.Scene {
     }
     if (this.swingBtnContainer) {
       this.swingBtnContainer.setScale(this.joyScale || 1);
+    }
+    if (this.dashBtnContainer) {
+      this.dashBtnContainer.setScale(this.joyScale || 1);
     }
     if (this.gameScene?.resetTouchInput) {
       this.gameScene.resetTouchInput();
@@ -650,10 +726,17 @@ export class UIScene extends Phaser.Scene {
     this.minimapX = L.minimap.x;
     this.minimapY = L.minimap.y;
 
+    this.killFeedPos = L.killFeed;
+    this.killFeedTexts.forEach((t, i) => {
+      t.setFontSize(L.narrow ? '11px' : '12px').setPosition(L.killFeed.x, L.killFeed.y + i * 17);
+    });
+    this.achToast.setPosition(width * 0.5, this.achToast.visible ? Math.max(76, safe.top + 66) : -70);
+
     if (this.touchEnabled && this.joyBase) {
       this.joyScale = L.touchJoy.scale;
       this.joyRadius = L.touchJoy.radius;
       this.swingRadius = L.touchSwing.radius;
+      this.dashRadius = L.touchDash.radius;
       this.defaultJoyX = L.touchJoy.x;
       this.defaultJoyY = L.touchJoy.y;
       this.joyBase.setDisplaySize(L.touchJoy.radius * 2, L.touchJoy.radius * 2);
@@ -663,6 +746,9 @@ export class UIScene extends Phaser.Scene {
         this.joyKnob.setPosition(this.defaultJoyX, this.defaultJoyY);
       }
       this.swingBtnContainer.setPosition(L.touchSwing.x, L.touchSwing.y).setScale(this.joyScale);
+      if (this.dashBtnContainer) {
+        this.dashBtnContainer.setPosition(L.touchDash.x, L.touchDash.y).setScale(this.joyScale);
+      }
     }
   }
 
@@ -684,6 +770,52 @@ export class UIScene extends Phaser.Scene {
 
   showRushBanner() {
     this.flashBanner('FINAL RUSH! x2 GOLD', '#ffd54f');
+  }
+
+  showCustomBanner({ text, color }) {
+    this.flashBanner(text, color || '#ffe066');
+  }
+
+  triggerDamageFlash() {
+    this.damageFlashAlpha = 0.45;
+  }
+
+  pushKillFeed({ attackerName, victimName, cause, isLocalAttacker, isLocalVictim }) {
+    let text;
+    if (cause === 'stove') {
+      text = `${victimName} got toasted!`;
+    } else if (cause === 'fire') {
+      text = `${attackerName || 'Fire'} seared ${victimName}`;
+    } else {
+      text = `${attackerName || 'Chef'} KO'd ${victimName}`;
+    }
+    const color = isLocalAttacker ? '#ffe066' : isLocalVictim ? '#ff8a80' : '#fff8ec';
+    this.killFeedItems.unshift({ text, color, life: 4.2 });
+    this.killFeedItems = this.killFeedItems.slice(0, 2);
+  }
+
+  showAchievementToast(ach) {
+    if (!ach) return;
+    this.achToastText.setText(`${ach.name}  +${ach.coins}C`);
+    this.achToast.setVisible(true).setPosition(this.scale.width * 0.5, -60);
+    this.tweens.killTweensOf(this.achToast);
+    const targetY = Math.max(76, getSafeArea().top + 68);
+    this.tweens.add({
+      targets: this.achToast,
+      y: targetY,
+      duration: 280,
+      ease: 'Back.easeOut',
+      onComplete: () => {
+        this.tweens.add({
+          targets: this.achToast,
+          y: -64,
+          delay: 2800,
+          duration: 300,
+          ease: 'Quad.easeIn',
+          onComplete: () => this.achToast.setVisible(false),
+        });
+      },
+    });
   }
 
   showStreakBanner(count) {
@@ -947,6 +1079,24 @@ export class UIScene extends Phaser.Scene {
           this.swingCdArc.strokePath();
         }
       }
+
+      if (this.touchEnabled && this.dashCdArc) {
+        this.dashCdArc.clear();
+        if (localChef.dashCooldown > 0) {
+          const pct = localChef.dashCooldown / CONFIG.DASH_COOLDOWN;
+          this.dashCdArc.lineStyle(5, 0xffffff, 0.85);
+          this.dashCdArc.beginPath();
+          this.dashCdArc.arc(
+            0,
+            0,
+            CONFIG.TOUCH_DASH_RADIUS + 3,
+            -Math.PI * 0.5,
+            -Math.PI * 0.5 + Math.PI * 2 * pct,
+            false
+          );
+          this.dashCdArc.strokePath();
+        }
+      }
     }
 
     this.clockText.setText(formatClock(state.timeRemaining));
@@ -982,8 +1132,45 @@ export class UIScene extends Phaser.Scene {
     this.updateCrownArrow();
   }
 
-  update(_time, delta) {
-    this.hudThrottle += delta / 1000;
+  update(time, delta) {
+    const dt = delta / 1000;
+
+    // Update smooth damage flash + low-HP pulsing vignette
+    const localChef = this.gameScene?.session?.getChefById(this.localId);
+    const lowHp =
+      localChef && localChef.alive && localChef.hp <= CONFIG.LOW_HP_THRESHOLD;
+    if (this.damageFlashAlpha > 0) {
+      this.damageFlashAlpha = Math.max(0, this.damageFlashAlpha - dt * 2.0);
+    }
+    const lowPulse = lowHp ? 0.16 + Math.sin(time * 0.008) * 0.12 : 0;
+    const edgeAlpha = Math.max(this.damageFlashAlpha, lowPulse);
+    this.vignetteG.clear();
+    if (edgeAlpha > 0.01) {
+      const { width, height } = this.scale;
+      this.vignetteG.lineStyle(26, 0xe53935, edgeAlpha);
+      this.vignetteG.strokeRect(0, 0, width, height);
+    }
+
+    // Update 2-line Kill Feed ticker fade
+    for (let i = this.killFeedItems.length - 1; i >= 0; i--) {
+      this.killFeedItems[i].life -= dt;
+      if (this.killFeedItems[i].life <= 0) this.killFeedItems.splice(i, 1);
+    }
+    for (let i = 0; i < 2; i++) {
+      const item = this.killFeedItems[i];
+      const txt = this.killFeedTexts[i];
+      if (!item) {
+        txt.setVisible(false);
+      } else {
+        txt
+          .setVisible(true)
+          .setText(item.text)
+          .setColor(item.color)
+          .setAlpha(Math.min(1, item.life));
+      }
+    }
+
+    this.hudThrottle += dt;
     if (this.hudThrottle >= 0.08) {
       this.hudThrottle = 0;
       this.updateHud();
