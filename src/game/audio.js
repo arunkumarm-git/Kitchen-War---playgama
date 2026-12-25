@@ -38,13 +38,18 @@ export function createAudioManager({
     return muteReasons.size > 0;
   }
 
+  function isContextRunning() {
+    const ctx = soundManager?.context;
+    return !ctx || ctx.state === 'running';
+  }
+
   function applyMuteState() {
     if (!soundManager) return;
     soundManager.mute = isGloballyMuted();
 
     if (musicSound) {
       const shouldPlay =
-        musicWanted && userMusicEnabled && !isGloballyMuted() && unlocked;
+        musicWanted && userMusicEnabled && !isGloballyMuted() && unlocked && isContextRunning();
       const musicVol = CONFIG.AUDIO.SOUNDS[CONFIG.AUDIO.MUSIC_KEY].volume;
       musicSound.setVolume(userMusicEnabled && !isGloballyMuted() ? musicVol : 0);
 
@@ -76,18 +81,26 @@ export function createAudioManager({
       });
     }
 
-    if (!soundManager.locked) {
-      unlocked = true;
-    }
-
+    // Do NOT auto-unlock from !soundManager.locked; Chrome keeps AudioContext
+    // suspended until an explicit user gesture calls unlock().
     applyMuteState();
   }
 
   function unlock() {
-    if (soundManager && soundManager.locked && typeof soundManager.unlock === 'function') {
+    unlocked = true;
+    if (!soundManager) return;
+    if (soundManager.locked && typeof soundManager.unlock === 'function') {
       soundManager.unlock();
     }
-    unlocked = true;
+    const ctx = soundManager.context;
+    if (ctx && ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+      try {
+        ctx.resume().then(() => applyMuteState()).catch(() => {});
+      } catch {
+        // Retry on next gesture
+      }
+      return;
+    }
     applyMuteState();
   }
 
@@ -117,7 +130,9 @@ export function createAudioManager({
   }
 
   function play(rawKey, x, y) {
-    if (!soundManager || !unlocked || !userSfxEnabled || isGloballyMuted()) return false;
+    if (!soundManager || !unlocked || !isContextRunning() || !userSfxEnabled || isGloballyMuted()) {
+      return false;
+    }
 
     const key = resolveKey(rawKey);
     const meta = CONFIG.AUDIO.SOUNDS[key];

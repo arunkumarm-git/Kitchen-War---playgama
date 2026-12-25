@@ -1,6 +1,6 @@
 import Phaser from 'phaser';
 import { CONFIG } from '../config.js';
-import { CUISINES, makeChef } from '../game/chef.js';
+import { CUISINES } from '../game/chef.js';
 import { COSMETICS, getCosmeticById } from '../game/cosmetics.js';
 import {
   ACHIEVEMENT_DEFS,
@@ -19,7 +19,6 @@ import {
 } from '../net/bridge.js';
 import { joinMatchOnline } from '../net/onlineSession.js';
 import { t } from '../i18n.js';
-import { loadSvgDataUrlTexture } from './BootScene.js';
 import { computeMenuLayout } from './layout.js';
 
 const FONT = 'Trebuchet MS, Segoe UI, system-ui, sans-serif';
@@ -231,7 +230,11 @@ export class MenuUIScene extends Phaser.Scene {
     stageBg.fillCircle(0, 0, 42).strokeCircle(0, 0, 42);
     this.previewRing = this.add.graphics();
     this.previewSplatDot = this.add.circle(28, -26, 9, 0xd8574a).setStrokeStyle(2.5, 0x3a2430);
-    this.previewChef = this.add.image(-2, 0, 'chef_player_local').setDisplaySize(54, 54).setRotation(-0.2);
+    const initialCuisine = this.registry.get('preferredCuisine') || null;
+    this.previewChef = this.add
+      .image(-2, 0, this.getLocalChefTexKey(initialCuisine))
+      .setDisplaySize(54, 54)
+      .setRotation(-0.2);
     this.previewPan = this.add
       .image(8, 16, 'pan')
       .setOrigin(CONFIG.PAN_SVG.PIVOT_X / CONFIG.PAN_SVG.WIDTH, CONFIG.PAN_SVG.PIVOT_Y / CONFIG.PAN_SVG.HEIGHT)
@@ -1109,7 +1112,13 @@ export class MenuUIScene extends Phaser.Scene {
     }
   }
 
-  async refreshChefPreview() {
+  getLocalChefTexKey(cuisine) {
+    const candidate = cuisine ? `chef_player_local_${cuisine}` : 'chef_player_local_auto';
+    if (this.textures.exists(candidate)) return candidate;
+    return this.textures.exists('chef_player_local') ? 'chef_player_local' : 'chef_icon_indian';
+  }
+
+  refreshChefPreview() {
     if (!this.previewChef || !this.previewRing || !this.previewPan) return;
     const profile = this.profileService?.profile || null;
     const panCos = getCosmeticById('pan', profile?.equipped?.pan || 'iron');
@@ -1128,14 +1137,9 @@ export class MenuUIScene extends Phaser.Scene {
     this.previewSplatDot.setFillStyle(splatCos?.tint || 0xd8574a, 1);
 
     const preferred = this.registry.get('preferredCuisine') || null;
-    try {
-      const art = makeChef('player_local', preferred || undefined);
-      await loadSvgDataUrlTexture(this, 'chef_player_local', art.url, true);
-      if (this.previewChef && this.previewChef.active) {
-        this.previewChef.setTexture('chef_player_local').setDisplaySize(54, 54);
-      }
-    } catch {
-      // Keep previous texture cleanly
+    const texKey = this.getLocalChefTexKey(preferred);
+    if (this.previewChef.active && this.textures.exists(texKey)) {
+      this.previewChef.setTexture(texKey).setDisplaySize(54, 54);
     }
   }
 
@@ -1252,12 +1256,6 @@ export class MenuUIScene extends Phaser.Scene {
     if (this.starting) return;
     this.starting = true;
     const preferredCuisine = this.registry.get('preferredCuisine') || null;
-    try {
-      const localArt = makeChef('player_local', preferredCuisine || undefined);
-      await loadSvgDataUrlTexture(this, 'chef_player_local', localArt.url, true);
-    } catch (err) {
-      console.warn('[MenuUIScene] Could not rebuild player texture:', err);
-    }
     const localId = onlineSession ? onlineSession.localId : 'player_local';
     const menuScene = this.scene.get('MenuScene');
     const payload = { localId, preferredCuisine, onlineSession: onlineSession || null };

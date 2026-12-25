@@ -79,6 +79,10 @@ export class GameScene extends Phaser.Scene {
       splat: getCosmeticById('splat', profile?.equipped?.splat || 'classic'),
     };
     this.localLevel = this.profileService ? this.profileService.getLevelInfo().level : 1;
+    const candidateTex = this.preferredCuisine
+      ? `chef_player_local_${this.preferredCuisine}`
+      : 'chef_player_local_auto';
+    this.localTexKey = this.textures.exists(candidateTex) ? candidateTex : 'chef_player_local';
 
     if (this.pendingOnlineSession) {
       this.session = this.pendingOnlineSession;
@@ -601,7 +605,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   ensureChefTexture(chef) {
-    const desired = chef.id === this.localId ? 'chef_player_local' : `chef_${chef.id}`;
+    const desired = chef.id === this.localId ? this.localTexKey : `chef_${chef.id}`;
     if (this.textures.exists(desired)) return desired;
     if (!this.pendingChefTextures.has(desired)) {
       this.pendingChefTextures.add(desired);
@@ -619,7 +623,7 @@ export class GameScene extends Phaser.Scene {
           this.pendingChefTextures.delete(desired);
         });
     }
-    return this.textures.exists('chef_bot_1') ? 'chef_bot_1' : 'chef_player_local';
+    return this.textures.exists('chef_bot_1') ? 'chef_bot_1' : this.localTexKey;
   }
 
   spawnHitFx(x, y, scale = 0.28, tint = null) {
@@ -1237,7 +1241,7 @@ export class GameScene extends Phaser.Scene {
         view.label.setText(desiredLabel);
         view.lastLabelText = desiredLabel;
       }
-      const desiredTex = isLocal ? 'chef_player_local' : `chef_${chef.id}`;
+      const desiredTex = isLocal ? this.localTexKey : `chef_${chef.id}`;
       if (view.appliedTexKey !== desiredTex) {
         const nextTex = this.ensureChefTexture(chef);
         if (nextTex !== view.appliedTexKey) {
@@ -1307,7 +1311,7 @@ export class GameScene extends Phaser.Scene {
         if (!chef.alive || !chef.moving || (chef.speedTimer <= 0 && chef.dashTimer <= 0 && chef.snackSpeedTimer <= 0)) continue;
         const tint = chef.dashTimer > 0 ? 0xffe066 : chef.snackSpeedTimer > 0 ? 0x86efac : 0x29b6f6;
         const ghost = this.add
-          .image(chef.x, chef.y, chef.id === this.localId ? 'chef_player_local' : this.textures.exists(`chef_${chef.id}`) ? `chef_${chef.id}` : 'chef_bot_1')
+          .image(chef.x, chef.y, chef.id === this.localId ? this.localTexKey : this.textures.exists(`chef_${chef.id}`) ? `chef_${chef.id}` : 'chef_bot_1')
           .setDisplaySize(CONFIG.CHEF_DISPLAY_SIZE, CONFIG.CHEF_DISPLAY_SIZE)
           .setRotation(chef.angle)
           .setTint(tint)

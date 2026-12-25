@@ -12,18 +12,22 @@ import { joinMatchOnline } from '../net/onlineSession.js';
 
 export function loadSvgDataUrlTexture(scene, key, dataUrl, replace = false) {
   return new Promise((resolve, reject) => {
-    if (scene.textures.exists(key)) {
-      if (!replace) {
-        resolve();
-        return;
-      }
-      scene.textures.remove(key);
+    if (!replace && scene.textures.exists(key)) {
+      resolve();
+      return;
     }
     const img = new Image();
     img.onload = () => {
-      if (!scene.textures.exists(key)) {
-        scene.textures.addImage(key, img);
+      // Remove/replace synchronously in the same tick as addImage so no live
+      // sprite ever renders with frame.source === null in Phaser 4 WebGL.
+      if (scene.textures.exists(key)) {
+        if (!replace) {
+          resolve();
+          return;
+        }
+        scene.textures.remove(key);
       }
+      scene.textures.addImage(key, img);
       resolve();
     };
     img.onerror = (err) => reject(err);
@@ -139,9 +143,16 @@ export class BootScene extends Phaser.Scene {
     const preferredCuisine = this.registry.get('preferredCuisine') || null;
     const jobs = [];
 
-    // Local player chef texture
+    // Pre-cache immutable local chef textures for auto + every cuisine so menu
+    // preview switching and match launch never remove an active WebGL texture.
     const localArt = makeChef('player_local', preferredCuisine || undefined);
-    jobs.push(loadSvgDataUrlTexture(this, 'chef_player_local', localArt.url, true));
+    jobs.push(loadSvgDataUrlTexture(this, 'chef_player_local', localArt.url));
+    jobs.push(loadSvgDataUrlTexture(this, 'chef_player_local_auto', makeChef('player_local').url));
+    for (const cuisine of Object.keys(CUISINES)) {
+      jobs.push(
+        loadSvgDataUrlTexture(this, `chef_player_local_${cuisine}`, makeChef('player_local', cuisine).url)
+      );
+    }
 
     // Match bots + MenuScene live demo bots
     for (let i = 1; i <= CONFIG.MAX_CHEFS; i++) {
