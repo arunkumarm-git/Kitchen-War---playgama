@@ -100,6 +100,7 @@ export function createSimulation({
 } = {}) {
   const rng = createRng(seed >>> 0);
   const obstacles = createArenaObstacles();
+  const hazardBuf = [];
 
   const state = {
     seed: seed >>> 0,
@@ -705,9 +706,10 @@ export function createSimulation({
       clampToArena(chef, CONFIG.CHEF_RADIUS);
 
       // Solid obstacles + stove contact bounce/damage (plus expanded flare aura when active!)
-      const hazardsHit = resolveObstacleCollisions(chef, CONFIG.CHEF_RADIUS, state.obstacles);
-      if (hazardsHit.length > 0 && chef.stoveCooldown <= 0 && chef.spawnProtect <= 0 && chef.dashIframes <= 0) {
-        const h = hazardsHit[0];
+      hazardBuf.length = 0;
+      resolveObstacleCollisions(chef, CONFIG.CHEF_RADIUS, state.obstacles, hazardBuf);
+      if (hazardBuf.length > 0 && chef.stoveCooldown <= 0 && chef.spawnProtect <= 0 && chef.dashIframes <= 0) {
+        const h = hazardBuf[0];
         chef.stoveCooldown = CONFIG.OBSTACLES.STOVE_TICK_INTERVAL;
         chef.hp -= CONFIG.OBSTACLES.STOVE_DAMAGE;
         chef.hitFlash = CONFIG.HIT_FLASH_TIME;

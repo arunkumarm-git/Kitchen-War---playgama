@@ -69,10 +69,12 @@ export class MenuScene extends Phaser.Scene {
     const h = CONFIG.ARENA_HEIGHT;
     const wt = CONFIG.WALL_THICKNESS;
 
-    this.add
-      .tileSprite(w * 0.5, h * 0.5, w + 1600, h + 1600, 'floor_tile')
-      .setDepth(-10)
-      .setTint(0x9b8075);
+    // Outer border rendered as 4 margin strips so covered arena pixels are never shaded twice.
+    const m = 800;
+    this.add.tileSprite(w * 0.5, -m * 0.5, w + m * 2, m, 'floor_tile').setDepth(-10).setTint(0x9b8075);
+    this.add.tileSprite(w * 0.5, h + m * 0.5, w + m * 2, m, 'floor_tile').setDepth(-10).setTint(0x9b8075);
+    this.add.tileSprite(-m * 0.5, h * 0.5, m, h, 'floor_tile').setDepth(-10).setTint(0x9b8075);
+    this.add.tileSprite(w + m * 0.5, h * 0.5, m, h, 'floor_tile').setDepth(-10).setTint(0x9b8075);
     this.add.tileSprite(w * 0.5, h * 0.5, w, h, 'floor_arena').setDepth(0);
 
     this.add.tileSprite(w * 0.5, wt * 0.5, w, wt, 'wall_edge').setTileScale(0.5, 0.5).setDepth(10);

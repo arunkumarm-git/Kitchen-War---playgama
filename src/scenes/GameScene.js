@@ -9,6 +9,21 @@ import { makeChef } from '../game/chef.js';
 import { loadSvgDataUrlTexture } from './BootScene.js';
 import { t } from '../i18n.js';
 
+const MAX_POPUPS = 24;
+const MAX_HIT_FX = 20;
+const MAX_GHOSTS = 16;
+const SWING_UNIT_R = 100;
+const CULL_PAD_ITEM = 120;
+const CULL_PAD_PROP = 260;
+const CULL_PAD_CHEF = 300;
+const POPUP_FONT = 'Trebuchet MS, Segoe UI, system-ui, sans-serif';
+
+function setTextIfChanged(textObj, next) {
+  if (!textObj || textObj._lastText === next) return;
+  textObj._lastText = next;
+  textObj.setText(next);
+}
+
 const POWERUP_COLORS = {
   speed: 0x29b6f6,
   shield: 0x66bb6a,
@@ -38,6 +53,17 @@ export class GameScene extends Phaser.Scene {
     this.stoveGlows = [];
     this.potBubbles = [];
     this.splats = [];
+
+    // Reusable Sets & object pools (avoid per-frame GC allocations & tween churn)
+    this._activeIngIds = new Set();
+    this._activePuIds = new Set();
+    this._activeFireIds = new Set();
+    this.popupPool = [];
+    this.activePopups = [];
+    this.hitFxPool = [];
+    this.activeHitFx = [];
+    this.ghostPool = [];
+    this.activeGhosts = [];
 
     this.keys = null;
     this.mouseWorld = new Phaser.Math.Vector2(CONFIG.ARENA_WIDTH * 0.5, CONFIG.ARENA_HEIGHT * 0.5);
@@ -137,7 +163,14 @@ export class GameScene extends Phaser.Scene {
     this.stoveGlows = [];
     this.potBubbles = [];
     this.splats = [];
+    this.popupPool = [];
+    this.activePopups = [];
+    this.hitFxPool = [];
+    this.activeHitFx = [];
+    this.ghostPool = [];
+    this.activeGhosts = [];
 
+    this.ensureFxTextures();
     this.buildArenaWorld();
     this.buildObstacles();
     this.buildInputs();
@@ -203,6 +236,12 @@ export class GameScene extends Phaser.Scene {
       this.session?.destroy?.();
       this.session = null;
       this.pendingChefTextures.clear();
+      this.popupPool = [];
+      this.activePopups = [];
+      this.hitFxPool = [];
+      this.activeHitFx = [];
+      this.ghostPool = [];
+      this.activeGhosts = [];
     });
 
     if (import.meta.env?.DEV) {
@@ -258,16 +297,32 @@ export class GameScene extends Phaser.Scene {
     this.touchInput.dashPending = false;
   }
 
+  ensureFxTextures() {
+    if (!this.textures.exists('fx_white_pixel')) {
+      const g = this.make.graphics({ x: 0, y: 0, add: false });
+      g.fillStyle(0xffffff, 1).fillRect(0, 0, 2, 2);
+      g.generateTexture('fx_white_pixel', 2, 2);
+      g.destroy();
+    }
+    if (!this.textures.exists('fx_bubble')) {
+      const g = this.make.graphics({ x: 0, y: 0, add: false });
+      g.lineStyle(3, 0xfff3d1, 1).strokeCircle(24, 24, 18);
+      g.generateTexture('fx_bubble', 48, 48);
+      g.destroy();
+    }
+  }
+
   buildArenaWorld() {
     const w = CONFIG.ARENA_WIDTH;
     const h = CONFIG.ARENA_HEIGHT;
     const wt = CONFIG.WALL_THICKNESS;
 
-    // Outer seamless tile border (no bare black bars on ultrawide >2:1 or 1:1)
-    this.add
-      .tileSprite(w * 0.5, h * 0.5, w + 1600, h + 1600, 'floor_tile')
-      .setDepth(-10)
-      .setTint(0x9b8075);
+    // Outer border rendered as 4 margin strips so covered arena pixels are never shaded twice.
+    const m = 800;
+    this.add.tileSprite(w * 0.5, -m * 0.5, w + m * 2, m, 'floor_tile').setDepth(-10).setTint(0x9b8075);
+    this.add.tileSprite(w * 0.5, h + m * 0.5, w + m * 2, m, 'floor_tile').setDepth(-10).setTint(0x9b8075);
+    this.add.tileSprite(-m * 0.5, h * 0.5, m, h, 'floor_tile').setDepth(-10).setTint(0x9b8075);
+    this.add.tileSprite(w + m * 0.5, h * 0.5, m, h, 'floor_tile').setDepth(-10).setTint(0x9b8075);
 
     this.add.tileSprite(w * 0.5, h * 0.5, w, h, 'floor_arena').setDepth(0);
 
@@ -318,26 +373,77 @@ export class GameScene extends Phaser.Scene {
         .setDepth(ob.type === OBSTACLE_TYPES.POT ? 3 : 12);
 
       if (ob.type === OBSTACLE_TYPES.STOVE) {
-        const glow = this.add.graphics().setDepth(13);
-        const flareAura = this.add.graphics().setDepth(4);
+        const pad = CONFIG.STOVE_FLARE_EXTRA_RADIUS;
+        const idleGlow = this.add.graphics().setDepth(13);
+        idleGlow.fillStyle(0xff5722, 0.22);
+        idleGlow.fillRoundedRect(ob.x - ob.hw - 6, ob.y - ob.hh - 6, ob.hw * 2 + 12, ob.hh * 2 + 12, 18);
+
+        const warnGlow = this.add.graphics().setDepth(13).setVisible(false);
+        warnGlow.fillStyle(0xffb02e, 0.36);
+        warnGlow.fillRoundedRect(ob.x - ob.hw - 8, ob.y - ob.hh - 8, ob.hw * 2 + 16, ob.hh * 2 + 16, 18);
+
+        const warnAura = this.add.graphics().setDepth(4).setVisible(false);
+        warnAura.lineStyle(5, 0xffb02e, 0.85);
+        warnAura.strokeRoundedRect(
+          ob.x - ob.hw - pad - 14,
+          ob.y - ob.hh - pad - 14,
+          (ob.hw + pad + 14) * 2,
+          (ob.hh + pad + 14) * 2,
+          28
+        );
+
+        const activeGlow = this.add.graphics().setDepth(13).setVisible(false);
+        activeGlow.fillStyle(0xff3d00, 0.45);
+        activeGlow.fillRoundedRect(ob.x - ob.hw - 10, ob.y - ob.hh - 10, ob.hw * 2 + 20, ob.hh * 2 + 20, 18);
+
+        const activeAura = this.add.graphics().setDepth(4).setVisible(false);
+        activeAura.fillStyle(0xff5722, 0.3);
+        activeAura.fillRoundedRect(
+          ob.x - ob.hw - pad - 12,
+          ob.y - ob.hh - pad - 12,
+          (ob.hw + pad + 12) * 2,
+          (ob.hh + pad + 12) * 2,
+          28
+        );
+        activeAura.lineStyle(4, 0xffd54f, 0.9);
+        activeAura.strokeRoundedRect(
+          ob.x - ob.hw - pad - 12,
+          ob.y - ob.hh - pad - 12,
+          (ob.hw + pad + 12) * 2,
+          (ob.hh + pad + 12) * 2,
+          28
+        );
+
         this.stoveGlows.push({
-          glow,
-          flareAura,
           x: ob.x,
           y: ob.y,
-          hw: ob.hw,
-          hh: ob.hh,
+          idleGlow,
+          warnGlow,
+          warnAura,
+          activeGlow,
+          activeAura,
           phase: Math.random() * Math.PI * 2,
+          lastState: 'idle',
+          visible: true,
         });
       } else if (ob.type === OBSTACLE_TYPES.POT) {
         sprite.setAlpha(0.96);
-        const bubble = this.add.graphics().setDepth(4);
+        const phase = Math.random() * Math.PI * 2;
+        const r = ob.radius * 0.65;
+        const rings = [];
+        for (let i = 0; i < 3; i++) {
+          const a = phase + i * 2.1;
+          const img = this.add
+            .image(ob.x + Math.cos(a) * r * 0.48, ob.y + Math.sin(a) * r * 0.48, 'fx_bubble')
+            .setDepth(4);
+          rings.push(img);
+        }
         this.potBubbles.push({
-          bubble,
           x: ob.x,
           y: ob.y,
-          radius: ob.radius * 0.65,
-          phase: Math.random() * Math.PI * 2,
+          rings,
+          phase,
+          visible: true,
         });
       }
     }
@@ -559,7 +665,20 @@ export class GameScene extends Phaser.Scene {
       ring.setVisible(false);
     }
 
-    const aura = this.add.graphics().setDepth(CONFIG.CHEF_DEPTH - 2);
+    const magnetAura = this.add.graphics().setDepth(CONFIG.CHEF_DEPTH - 2).setVisible(false);
+    magnetAura.lineStyle(3, CONFIG.MAGNET_RING_COLOR, 0.52);
+    magnetAura.strokeCircle(0, 0, CONFIG.POWERUPS.MAGNET_RADIUS);
+
+    const fireAura = this.add.graphics().setDepth(CONFIG.CHEF_DEPTH - 2).setVisible(false);
+    fireAura.lineStyle(4, 0xff7043, 0.65);
+    fireAura.strokeCircle(0, 0, CONFIG.CHEF_RADIUS + 18);
+
+    const freezeAura = this.add.graphics().setDepth(CONFIG.CHEF_DEPTH - 2).setVisible(false);
+    freezeAura.fillStyle(0x7ad3f0, 0.28);
+    freezeAura.fillCircle(0, 0, CONFIG.CHEF_RADIUS + 18);
+    freezeAura.lineStyle(4, 0xe0f7fa, 0.92);
+    freezeAura.strokeCircle(0, 0, CONFIG.CHEF_RADIUS + 18);
+
     const shieldRing = this.add.graphics().setDepth(CONFIG.CHEF_DEPTH + 4);
     shieldRing.lineStyle(5, CONFIG.SHIELD_RING_COLOR, 0.95);
     shieldRing.fillStyle(CONFIG.SHIELD_RING_COLOR, 0.16);
@@ -572,7 +691,11 @@ export class GameScene extends Phaser.Scene {
     protectRing.strokeCircle(0, 0, CONFIG.CHEF_RADIUS + 24);
     protectRing.setVisible(false);
 
-    const swingArc = this.add.graphics().setDepth(CONFIG.PAN_DEPTH - 1);
+    const swingArc = this.add.graphics().setDepth(CONFIG.PAN_DEPTH - 1).setVisible(false);
+    swingArc.lineStyle(24, 0xffffff, 1);
+    swingArc.beginPath();
+    swingArc.arc(0, 0, SWING_UNIT_R, 0, 0.65, false);
+    swingArc.strokePath();
 
     const texKey = this.ensureChefTexture(chef);
     const sprite = this.add
@@ -591,7 +714,7 @@ export class GameScene extends Phaser.Scene {
     const labelStr = this.formatChefLabel(chef, isLocal);
     const label = this.add
       .text(chef.x, chef.y - 54, labelStr, {
-        fontFamily: 'Trebuchet MS, Segoe UI, system-ui, sans-serif',
+        fontFamily: POPUP_FONT,
         fontSize: '14px',
         fontStyle: 'bold',
         color: isLocal ? '#ffe066' : '#fff8ec',
@@ -600,21 +723,39 @@ export class GameScene extends Phaser.Scene {
       })
       .setOrigin(0.5, 1)
       .setDepth(CONFIG.CHEF_DEPTH + 10);
+    label._lastText = labelStr;
 
-    const hpBar = this.add.graphics().setDepth(CONFIG.CHEF_DEPTH + 9);
+    const hpBg = this.add.graphics().setDepth(CONFIG.CHEF_DEPTH + 9);
+    hpBg.fillStyle(0x3a2430, 0.9);
+    hpBg.fillRoundedRect(-28, -1, 56, 9, 4);
+
+    const hpFill = this.add
+      .image(chef.x - 27, chef.y - 46.5, 'fx_white_pixel')
+      .setOrigin(0, 0.5)
+      .setDisplaySize(54, 7)
+      .setTint(0x5fd36b)
+      .setDepth(CONFIG.CHEF_DEPTH + 9.1);
 
     return {
       ring,
-      aura,
+      magnetAura,
+      fireAura,
+      freezeAura,
       shieldRing,
       protectRing,
       swingArc,
       sprite,
       pan,
       label,
-      hpBar,
+      hpBg,
+      hpFill,
+      culled: false,
       lastLabelText: labelStr,
       appliedTexKey: texKey,
+      lastChefTint: 'none',
+      lastPanTint: 'none',
+      lastHpRatio: -1,
+      lastHpBand: 'g',
     };
   }
 
@@ -646,23 +787,37 @@ export class GameScene extends Phaser.Scene {
   }
 
   spawnHitFx(x, y, scale = 0.28, tint = null) {
-    const fx = this.add
-      .image(x, y, 'fx_hit')
-      .setScale(scale * 0.5)
-      .setRotation(Math.random() * Math.PI * 2)
-      .setDepth(CONFIG.PAN_DEPTH + 6);
-    if (tint !== null) {
-      fx.setTint(tint).setTintMode(Phaser.TintModes.FILL);
+    let entry;
+    if (this.hitFxPool.length > 0) {
+      entry = this.hitFxPool.pop();
+    } else if (this.activeHitFx.length >= MAX_HIT_FX) {
+      entry = this.activeHitFx.shift();
+    } else {
+      entry = {
+        sprite: this.add.image(x, y, 'fx_hit').setDepth(CONFIG.PAN_DEPTH + 6),
+        age: 0,
+        dur: 0.21,
+        startScale: 0,
+        endScale: 0,
+      };
     }
 
-    this.tweens.add({
-      targets: fx,
-      scale: scale * 1.18,
-      alpha: 0,
-      duration: 210,
-      ease: 'Quad.easeOut',
-      onComplete: () => fx.destroy(),
-    });
+    const s = entry.sprite;
+    s.setPosition(x, y)
+      .setScale(scale * 0.5)
+      .setRotation(Math.random() * Math.PI * 2)
+      .setAlpha(1)
+      .setVisible(true);
+    if (tint !== null) {
+      s.setTint(tint).setTintMode(Phaser.TintModes.FILL);
+    } else {
+      s.clearTint().setTintMode(Phaser.TintModes.MULTIPLY);
+    }
+    entry.age = 0;
+    entry.dur = 0.21;
+    entry.startScale = scale * 0.5;
+    entry.endScale = scale * 1.18;
+    this.activeHitFx.push(entry);
   }
 
   spawnSplat(x, y, big = false, fromLocal = false) {
@@ -677,7 +832,7 @@ export class GameScene extends Phaser.Scene {
       sprite.setTint(this.localCosmetics.splat.tint).setTintMode(Phaser.TintModes.MULTIPLY);
     }
 
-    this.splats.push({ sprite, age: 0 });
+    this.splats.push({ sprite, x, y, age: 0 });
     while (this.splats.length > CONFIG.MAX_SPLATS) {
       const oldest = this.splats.shift();
       oldest.sprite.destroy();
@@ -689,26 +844,126 @@ export class GameScene extends Phaser.Scene {
   }
 
   spawnPopup(x, y, text, color = '#ffe066', size = 20) {
-    const t = this.add
-      .text(x, y, text, {
-        fontFamily: 'Trebuchet MS, Segoe UI, system-ui, sans-serif',
-        fontSize: `${size}px`,
-        fontStyle: 'bold',
-        color,
-        stroke: '#3a2430',
-        strokeThickness: 5,
-      })
-      .setOrigin(0.5)
-      .setDepth(CONFIG.CHEF_DEPTH + 20);
+    let entry;
+    if (this.popupPool.length > 0) {
+      entry = this.popupPool.pop();
+    } else if (this.activePopups.length >= MAX_POPUPS) {
+      entry = this.activePopups.shift();
+    } else {
+      const t = this.add
+        .text(x, y, text, {
+          fontFamily: POPUP_FONT,
+          fontSize: `${size}px`,
+          fontStyle: 'bold',
+          color,
+          stroke: '#3a2430',
+          strokeThickness: 5,
+        })
+        .setOrigin(0.5)
+        .setDepth(CONFIG.CHEF_DEPTH + 20);
+      t._lastText = text;
+      t._lastColor = color;
+      t._lastSize = size;
+      entry = { text: t, age: 0, dur: 0.72, startY: y };
+    }
 
-    this.tweens.add({
-      targets: t,
-      y: y - 44,
-      alpha: 0,
-      duration: 720,
-      ease: 'Quad.easeOut',
-      onComplete: () => t.destroy(),
-    });
+    const t = entry.text;
+    if (t._lastColor !== color) {
+      t.setColor(color);
+      t._lastColor = color;
+    }
+    if (t._lastSize !== size) {
+      t.setFontSize(`${size}px`);
+      t._lastSize = size;
+    }
+    setTextIfChanged(t, text);
+    t.setPosition(x, y).setAlpha(1).setVisible(true);
+    entry.age = 0;
+    entry.dur = 0.72;
+    entry.startY = y;
+    this.activePopups.push(entry);
+  }
+
+  spawnGhost(x, y, texKey, angle, tint, startAlpha) {
+    let entry;
+    if (this.ghostPool.length > 0) {
+      entry = this.ghostPool.pop();
+    } else if (this.activeGhosts.length >= MAX_GHOSTS) {
+      entry = this.activeGhosts.shift();
+    } else {
+      entry = {
+        sprite: this.add.image(x, y, texKey).setDepth(CONFIG.CHEF_DEPTH - 4),
+        age: 0,
+        dur: 0.24,
+        startAlpha,
+        texKey,
+        tint,
+      };
+    }
+
+    const s = entry.sprite;
+    if (entry.texKey !== texKey) {
+      s.setTexture(texKey);
+      entry.texKey = texKey;
+    }
+    if (entry.tint !== tint) {
+      s.setTint(tint).setTintMode(Phaser.TintModes.FILL);
+      entry.tint = tint;
+    }
+    s.setPosition(x, y)
+      .setDisplaySize(CONFIG.CHEF_DISPLAY_SIZE, CONFIG.CHEF_DISPLAY_SIZE)
+      .setRotation(angle)
+      .setAlpha(startAlpha)
+      .setVisible(true);
+    entry.age = 0;
+    entry.dur = 0.24;
+    entry.startAlpha = startAlpha;
+    this.activeGhosts.push(entry);
+  }
+
+  updatePools(frameDt) {
+    for (let i = this.activePopups.length - 1; i >= 0; i--) {
+      const p = this.activePopups[i];
+      p.age += frameDt;
+      const t = p.age / p.dur;
+      if (t >= 1) {
+        p.text.setVisible(false);
+        this.activePopups.splice(i, 1);
+        this.popupPool.push(p);
+      } else {
+        const ease = 1 - (1 - t) * (1 - t);
+        p.text.setY(p.startY - 44 * ease).setAlpha(1 - ease);
+      }
+    }
+
+    for (let i = this.activeHitFx.length - 1; i >= 0; i--) {
+      const fx = this.activeHitFx[i];
+      fx.age += frameDt;
+      const t = fx.age / fx.dur;
+      if (t >= 1) {
+        fx.sprite.setVisible(false);
+        this.activeHitFx.splice(i, 1);
+        this.hitFxPool.push(fx);
+      } else {
+        const ease = 1 - (1 - t) * (1 - t);
+        fx.sprite
+          .setScale(fx.startScale + (fx.endScale - fx.startScale) * ease)
+          .setAlpha(1 - ease);
+      }
+    }
+
+    for (let i = this.activeGhosts.length - 1; i >= 0; i--) {
+      const gh = this.activeGhosts[i];
+      gh.age += frameDt;
+      const t = gh.age / gh.dur;
+      if (t >= 1) {
+        gh.sprite.setVisible(false);
+        this.activeGhosts.splice(i, 1);
+        this.ghostPool.push(gh);
+      } else {
+        gh.sprite.setAlpha(gh.startAlpha * (1 - t));
+      }
+    }
   }
 
   spawnFreezeWave(x, y, radius) {
@@ -972,65 +1227,81 @@ export class GameScene extends Phaser.Scene {
       );
     }
 
-    // Obstacle ambient animation + Flaring Stove telegraph & heat aura
+    // Compute padded camera view bounds once per frame for off-screen culling.
+    // On the initial snapCamera call before first render, worldView can have width 0.
+    const cam = this.cameras.main;
+    const wv = cam.worldView;
+    const cullActive = !snapCamera && wv && wv.width > 0 && wv.height > 0;
+    const itemMinX = cullActive ? wv.x - CULL_PAD_ITEM : -Infinity;
+    const itemMaxX = cullActive ? wv.right + CULL_PAD_ITEM : Infinity;
+    const itemMinY = cullActive ? wv.y - CULL_PAD_ITEM : -Infinity;
+    const itemMaxY = cullActive ? wv.bottom + CULL_PAD_ITEM : Infinity;
+    const propMinX = cullActive ? wv.x - CULL_PAD_PROP : -Infinity;
+    const propMaxX = cullActive ? wv.right + CULL_PAD_PROP : Infinity;
+    const propMinY = cullActive ? wv.y - CULL_PAD_PROP : -Infinity;
+    const propMaxY = cullActive ? wv.bottom + CULL_PAD_PROP : Infinity;
+    const chefMinX = cullActive ? wv.x - CULL_PAD_CHEF : -Infinity;
+    const chefMaxX = cullActive ? wv.right + CULL_PAD_CHEF : Infinity;
+    const chefMinY = cullActive ? wv.y - CULL_PAD_CHEF : -Infinity;
+    const chefMaxY = cullActive ? wv.bottom + CULL_PAD_CHEF : Infinity;
+
+    // Obstacle ambient animation + Flaring Stove telegraph & heat aura (zero .clear()!)
     const flare = state.stoveFlareState || 'idle';
     for (const st of this.stoveGlows) {
-      st.glow.clear();
-      st.flareAura.clear();
+      const inView = st.x >= propMinX && st.x <= propMaxX && st.y >= propMinY && st.y <= propMaxY;
+      if (!inView) {
+        if (st.visible) {
+          st.visible = false;
+          st.idleGlow.setVisible(false);
+          st.warnGlow.setVisible(false);
+          st.warnAura.setVisible(false);
+          st.activeGlow.setVisible(false);
+          st.activeAura.setVisible(false);
+        }
+        continue;
+      }
+      if (!st.visible || st.lastState !== flare) {
+        st.visible = true;
+        st.lastState = flare;
+        st.idleGlow.setVisible(flare === 'idle');
+        st.warnGlow.setVisible(flare === 'warn');
+        st.warnAura.setVisible(flare === 'warn');
+        st.activeGlow.setVisible(flare === 'active');
+        st.activeAura.setVisible(flare === 'active');
+      }
       if (flare === 'warn') {
         const pulse = 0.55 + Math.sin(elapsed * 22 + st.phase) * 0.4;
-        st.glow.fillStyle(0xffb02e, 0.36 * pulse);
-        st.glow.fillRoundedRect(st.x - st.hw - 8, st.y - st.hh - 8, st.hw * 2 + 16, st.hh * 2 + 16, 18);
-        const pad = CONFIG.STOVE_FLARE_EXTRA_RADIUS + 14;
-        st.flareAura.lineStyle(5, 0xffb02e, 0.85 * pulse);
-        st.flareAura.strokeRoundedRect(
-          st.x - st.hw - pad,
-          st.y - st.hh - pad,
-          (st.hw + pad) * 2,
-          (st.hh + pad) * 2,
-          28
-        );
+        st.warnGlow.setAlpha(pulse);
+        st.warnAura.setAlpha(pulse);
       } else if (flare === 'active') {
         const pulse = 0.72 + Math.sin(elapsed * 18 + st.phase) * 0.25;
-        st.glow.fillStyle(0xff3d00, 0.45 * pulse);
-        st.glow.fillRoundedRect(st.x - st.hw - 10, st.y - st.hh - 10, st.hw * 2 + 20, st.hh * 2 + 20, 18);
-        const pad = CONFIG.STOVE_FLARE_EXTRA_RADIUS + 12;
-        st.flareAura.fillStyle(0xff5722, 0.3 * pulse);
-        st.flareAura.fillRoundedRect(
-          st.x - st.hw - pad,
-          st.y - st.hh - pad,
-          (st.hw + pad) * 2,
-          (st.hh + pad) * 2,
-          28
-        );
-        st.flareAura.lineStyle(4, 0xffd54f, 0.9 * pulse);
-        st.flareAura.strokeRoundedRect(
-          st.x - st.hw - pad,
-          st.y - st.hh - pad,
-          (st.hw + pad) * 2,
-          (st.hh + pad) * 2,
-          28
-        );
+        st.activeGlow.setAlpha(pulse);
+        st.activeAura.setAlpha(pulse);
       } else {
-        const alpha = 0.45 + Math.sin(elapsed * 5 + st.phase) * 0.35;
-        st.glow.fillStyle(0xff5722, 0.22 * alpha);
-        st.glow.fillRoundedRect(st.x - st.hw - 6, st.y - st.hh - 6, st.hw * 2 + 12, st.hh * 2 + 12, 18);
-      }
-    }
-    for (const pb of this.potBubbles) {
-      const b = pb.bubble;
-      b.clear();
-      for (let i = 0; i < 3; i++) {
-        const t = ((elapsed * 0.9 + pb.phase + i * 0.33) % 1);
-        const a = pb.phase + i * 2.1;
-        const bx = pb.x + Math.cos(a) * pb.radius * 0.48;
-        const by = pb.y + Math.sin(a) * pb.radius * 0.48;
-        b.lineStyle(2.5, 0xfff3d1, (1 - t) * 0.65);
-        b.strokeCircle(bx, by, 5 + t * 14);
+        st.idleGlow.setAlpha(0.45 + Math.sin(elapsed * 5 + st.phase) * 0.35);
       }
     }
 
-    // Splats fade-out (real-time across 60/120/144 Hz displays)
+    for (const pb of this.potBubbles) {
+      const inView = pb.x >= propMinX && pb.x <= propMaxX && pb.y >= propMinY && pb.y <= propMaxY;
+      if (!inView) {
+        if (pb.visible) {
+          pb.visible = false;
+          for (let i = 0; i < 3; i++) pb.rings[i].setVisible(false);
+        }
+        continue;
+      }
+      if (!pb.visible) {
+        pb.visible = true;
+        for (let i = 0; i < 3; i++) pb.rings[i].setVisible(true);
+      }
+      for (let i = 0; i < 3; i++) {
+        const t = (elapsed * 0.9 + pb.phase + i * 0.33) % 1;
+        pb.rings[i].setScale((5 + t * 14) / 18).setAlpha((1 - t) * 0.65);
+      }
+    }
+
+    // Splats fade-out (real-time across 60/120/144 Hz displays, culled when off-screen)
     for (let i = this.splats.length - 1; i >= 0; i--) {
       const sp = this.splats[i];
       sp.age += frameDt * 1000;
@@ -1038,13 +1309,18 @@ export class GameScene extends Phaser.Scene {
       if (ratio <= 0) {
         sp.sprite.destroy();
         this.splats.splice(i, 1);
-      } else {
-        sp.sprite.setAlpha(Math.min(0.88, ratio * 1.4));
+      } else if (sp.x >= itemMinX && sp.x <= itemMaxX && sp.y >= itemMinY && sp.y <= itemMaxY) {
+        if (!sp.sprite.visible) sp.sprite.setVisible(true);
+        const a = Math.min(0.88, ratio * 1.4);
+        if (sp.sprite.alpha !== a) sp.sprite.setAlpha(a);
+      } else if (sp.sprite.visible) {
+        sp.sprite.setVisible(false);
       }
     }
 
-    // Fire patches
-    const fIds = new Set();
+    // Fire patches (reusable Set + viewport culling)
+    const fIds = this._activeFireIds;
+    fIds.clear();
     for (const fp of state.firePatches) {
       fIds.add(fp.id);
       let v = this.fireViews.get(fp.id);
@@ -1056,8 +1332,14 @@ export class GameScene extends Phaser.Scene {
         v.fillCircle(0, 0, fp.radius * 0.6);
         v.lineStyle(3, 0xff9800, 0.7);
         v.strokeCircle(0, 0, fp.radius);
+        v.setPosition(fp.x, fp.y);
         this.fireViews.set(fp.id, v);
       }
+      if (fp.x < itemMinX || fp.x > itemMaxX || fp.y < itemMinY || fp.y > itemMaxY) {
+        if (v.visible) v.setVisible(false);
+        continue;
+      }
+      if (!v.visible) v.setVisible(true);
       const pulse = 0.92 + Math.sin(elapsed * 16 + fp.id) * 0.08;
       v.setPosition(fp.x, fp.y).setScale(pulse).setAlpha(Math.min(1, fp.life / 0.8));
     }
@@ -1068,8 +1350,9 @@ export class GameScene extends Phaser.Scene {
       }
     }
 
-    // Ingredients (+ golden rush sparkle halo)
-    const activeIngIds = new Set();
+    // Ingredients (+ golden rush sparkle halo; reusable Set + viewport culling)
+    const activeIngIds = this._activeIngIds;
+    activeIngIds.clear();
     for (const ing of state.ingredients) {
       activeIngIds.add(ing.id);
       let obj = this.ingredientViews.get(ing.id);
@@ -1095,9 +1378,16 @@ export class GameScene extends Phaser.Scene {
         obj = { sprite, halo };
         this.ingredientViews.set(ing.id, obj);
       }
+      if (ing.x < itemMinX || ing.x > itemMaxX || ing.y < itemMinY || ing.y > itemMaxY) {
+        if (obj.sprite.visible) obj.sprite.setVisible(false);
+        if (obj.halo && obj.halo.visible) obj.halo.setVisible(false);
+        continue;
+      }
+      if (!obj.sprite.visible) obj.sprite.setVisible(true);
       const bob = Math.sin(elapsed * 3.5 + ing.bobOffset) * 3.5;
       obj.sprite.setPosition(ing.x, ing.y + bob).setAlpha(ing.pickupDelay > 0 ? 0.65 : 1);
       if (obj.halo) {
+        if (!obj.halo.visible) obj.halo.setVisible(true);
         const s = 0.95 + Math.sin(elapsed * 8 + ing.bobOffset) * 0.14;
         obj.halo.setPosition(ing.x, ing.y + bob).setScale(s);
       }
@@ -1110,8 +1400,9 @@ export class GameScene extends Phaser.Scene {
       }
     }
 
-    // Power-ups
-    const activePuIds = new Set();
+    // Power-ups (reusable Set + viewport culling)
+    const activePuIds = this._activePuIds;
+    activePuIds.clear();
     for (const pu of state.powerups) {
       activePuIds.add(pu.id);
       let obj = this.powerupViews.get(pu.id);
@@ -1129,6 +1420,13 @@ export class GameScene extends Phaser.Scene {
         obj = { sprite, aura };
         this.powerupViews.set(pu.id, obj);
       }
+      if (pu.x < itemMinX || pu.x > itemMaxX || pu.y < itemMinY || pu.y > itemMaxY) {
+        if (obj.sprite.visible) obj.sprite.setVisible(false);
+        if (obj.aura.visible) obj.aura.setVisible(false);
+        continue;
+      }
+      if (!obj.sprite.visible) obj.sprite.setVisible(true);
+      if (!obj.aura.visible) obj.aura.setVisible(true);
       const bob = Math.sin(elapsed * 4.2 + pu.bobOffset) * 4.5;
       const pulse = 0.94 + Math.sin(elapsed * 6 + pu.bobOffset) * 0.1;
       obj.sprite.setPosition(pu.x, pu.y + bob);
@@ -1145,7 +1443,7 @@ export class GameScene extends Phaser.Scene {
     // Leader crown tracking
     const ranking = this.session.getLeaderboard();
     const leader = ranking.find((c) => c.alive && c.score > 0) || null;
-    if (leader) {
+    if (leader && leader.x >= chefMinX && leader.x <= chefMaxX && leader.y >= chefMinY && leader.y <= chefMaxY) {
       this.crownSprite
         .setVisible(true)
         .setPosition(leader.x, leader.y - 84 + Math.sin(elapsed * 5) * 4);
@@ -1153,7 +1451,7 @@ export class GameScene extends Phaser.Scene {
       this.crownSprite.setVisible(false);
     }
 
-    // Chefs
+    // Chefs (pre-baked HP bar/auras/swingArc + tint state guard + viewport culling)
     const baseChefScale = CONFIG.CHEF_DISPLAY_SIZE / CONFIG.CHEF_SVG_SIZE;
     for (const chef of state.chefs) {
       let view = this.chefViews.get(chef.id);
@@ -1162,18 +1460,45 @@ export class GameScene extends Phaser.Scene {
         this.chefViews.set(chef.id, view);
       }
 
-      const visible = chef.alive;
-      view.sprite.setVisible(visible);
-      view.pan.setVisible(visible);
-      view.label.setVisible(visible);
-      view.hpBar.setVisible(visible);
-      view.ring.setVisible(visible && chef.id === this.localId);
-      view.shieldRing.setVisible(visible && chef.hasShield);
-      view.protectRing.setVisible(visible && chef.spawnProtect > 0);
-      view.aura.setVisible(visible);
-      view.swingArc.clear();
+      const inView =
+        chef.alive &&
+        chef.x >= chefMinX &&
+        chef.x <= chefMaxX &&
+        chef.y >= chefMinY &&
+        chef.y <= chefMaxY;
 
-      if (!visible) continue;
+      if (!inView) {
+        if (!view.culled) {
+          view.culled = true;
+          view.sprite.setVisible(false);
+          view.pan.setVisible(false);
+          view.label.setVisible(false);
+          view.hpBg.setVisible(false);
+          view.hpFill.setVisible(false);
+          view.ring.setVisible(false);
+          view.shieldRing.setVisible(false);
+          view.protectRing.setVisible(false);
+          view.magnetAura.setVisible(false);
+          view.fireAura.setVisible(false);
+          view.freezeAura.setVisible(false);
+          view.swingArc.setVisible(false);
+        }
+        continue;
+      }
+
+      if (view.culled) {
+        view.culled = false;
+        view.sprite.setVisible(true);
+        view.pan.setVisible(true);
+        view.label.setVisible(true);
+        view.hpBg.setVisible(true);
+        view.hpFill.setVisible(true);
+      }
+
+      const isLocal = chef.id === this.localId;
+      view.ring.setVisible(isLocal);
+      view.shieldRing.setVisible(chef.hasShield);
+      view.protectRing.setVisible(chef.spawnProtect > 0);
 
       const bob = chef.moving ? Math.sin(chef.walkPhase) * CONFIG.WALK_BOB_AMP : 0;
       view.sprite
@@ -1181,67 +1506,86 @@ export class GameScene extends Phaser.Scene {
         .setRotation(chef.angle)
         .setScale(baseChefScale * (1 + bob), baseChefScale * (1 - bob * 0.6));
 
-      // Phaser 4 TintModes API (hit flash > freeze tint > normal)
-      if (chef.hitFlash > 0) {
-        view.sprite.setTint(0xffffff).setTintMode(Phaser.TintModes.FILL);
-      } else if (chef.freezeTimer > 0) {
-        view.sprite.setTint(CONFIG.FREEZE_TINT_COLOR).setTintMode(Phaser.TintModes.MULTIPLY);
-      } else {
-        view.sprite.clearTint().setTintMode(Phaser.TintModes.MULTIPLY);
+      // Phaser 4 TintModes API — only update GPU tint state when it actually changes
+      const desiredChefTint = chef.hitFlash > 0 ? 'hit' : chef.freezeTimer > 0 ? 'freeze' : 'none';
+      if (view.lastChefTint !== desiredChefTint) {
+        view.lastChefTint = desiredChefTint;
+        if (desiredChefTint === 'hit') {
+          view.sprite.setTint(0xffffff).setTintMode(Phaser.TintModes.FILL);
+        } else if (desiredChefTint === 'freeze') {
+          view.sprite.setTint(CONFIG.FREEZE_TINT_COLOR).setTintMode(Phaser.TintModes.MULTIPLY);
+        } else {
+          view.sprite.clearTint().setTintMode(Phaser.TintModes.MULTIPLY);
+        }
       }
 
       view.sprite.setAlpha(
         chef.spawnProtect > 0 ? 0.72 + Math.sin(elapsed * 20) * 0.2 : 1
       );
 
-      // Magnet / Fire / Freeze ambient rings
-      view.aura.clear();
+      // Pre-built Magnet / Fire / Freeze ambient rings
       if (chef.magnetTimer > 0) {
-        view.aura.lineStyle(3, CONFIG.MAGNET_RING_COLOR, 0.45 + Math.sin(elapsed * 8) * 0.15);
-        view.aura.strokeCircle(chef.x, chef.y, CONFIG.POWERUPS.MAGNET_RADIUS * (0.85 + Math.sin(elapsed * 6) * 0.04));
+        view.magnetAura
+          .setVisible(true)
+          .setPosition(chef.x, chef.y)
+          .setScale(0.85 + Math.sin(elapsed * 6) * 0.04)
+          .setAlpha(0.86 + Math.sin(elapsed * 8) * 0.14);
+      } else if (view.magnetAura.visible) {
+        view.magnetAura.setVisible(false);
       }
       if (chef.fireTimer > 0) {
-        view.aura.lineStyle(4, 0xff7043, 0.6);
-        view.aura.strokeCircle(chef.x, chef.y, CONFIG.CHEF_RADIUS + 18 + Math.sin(elapsed * 14) * 3);
+        const fr = CONFIG.CHEF_RADIUS + 18;
+        view.fireAura
+          .setVisible(true)
+          .setPosition(chef.x, chef.y)
+          .setScale((fr + Math.sin(elapsed * 14) * 3) / fr);
+      } else if (view.fireAura.visible) {
+        view.fireAura.setVisible(false);
       }
       if (chef.freezeTimer > 0) {
-        // Crisp icy block halo so frozen enemies read unmistakably on any chef color
-        view.aura.fillStyle(0x7ad3f0, 0.28);
-        view.aura.fillCircle(chef.x, chef.y, CONFIG.CHEF_RADIUS + 18);
-        view.aura.lineStyle(4, 0xe0f7fa, 0.92);
-        view.aura.strokeCircle(chef.x, chef.y, CONFIG.CHEF_RADIUS + 18);
+        view.freezeAura.setVisible(true).setPosition(chef.x, chef.y);
+      } else if (view.freezeAura.visible) {
+        view.freezeAura.setVisible(false);
       }
 
-      // Pan pose + Giant Pan / equipped cosmetic pan finish tint
+      // Pan pose + Giant Pan / equipped cosmetic pan finish tint (state-guarded)
       const pose = getPanWorldPose(chef);
       view.pan
         .setPosition(pose.pivotX, pose.pivotY)
         .setRotation(pose.panAngle)
         .setScale(pose.scale);
-      if (chef.giantPanTimer > 0) {
-        view.pan.setTint(0xffe082).setTintMode(Phaser.TintModes.MULTIPLY);
-      } else if (chef.id === this.localId && this.localCosmetics?.pan?.tint) {
-        view.pan.setTint(this.localCosmetics.pan.tint).setTintMode(Phaser.TintModes.MULTIPLY);
-      } else {
-        view.pan.clearTint().setTintMode(Phaser.TintModes.MULTIPLY);
+      const desiredPanTint =
+        chef.giantPanTimer > 0
+          ? 'giant'
+          : isLocal && this.localCosmetics?.pan?.tint
+          ? 'cosmetic'
+          : 'none';
+      if (view.lastPanTint !== desiredPanTint) {
+        view.lastPanTint = desiredPanTint;
+        if (desiredPanTint === 'giant') {
+          view.pan.setTint(0xffe082).setTintMode(Phaser.TintModes.MULTIPLY);
+        } else if (desiredPanTint === 'cosmetic') {
+          view.pan.setTint(this.localCosmetics.pan.tint).setTintMode(Phaser.TintModes.MULTIPLY);
+        } else {
+          view.pan.clearTint().setTintMode(Phaser.TintModes.MULTIPLY);
+        }
       }
 
-      // Swing arc smear crescent matching exact pan head radius
+      // Pre-built swing arc smear crescent scaled to match pan head radius
       if (chef.swingActive) {
         const t = chef.swingTimer / CONFIG.SWING_DURATION;
         if (t >= CONFIG.SWING_ACTIVE_START && t <= CONFIG.SWING_ACTIVE_END) {
-          view.swingArc.lineStyle(Math.max(10, pose.headRadius * 0.62), 0xffffff, (1 - t) * 0.42);
-          view.swingArc.beginPath();
-          view.swingArc.arc(
-            pose.pivotX,
-            pose.pivotY,
-            pose.centerDist,
-            pose.panAngle,
-            pose.panAngle + 0.65,
-            false
-          );
-          view.swingArc.strokePath();
+          view.swingArc
+            .setVisible(true)
+            .setPosition(pose.pivotX, pose.pivotY)
+            .setRotation(pose.panAngle)
+            .setScale(pose.centerDist / SWING_UNIT_R)
+            .setAlpha((1 - t) * 0.42);
+        } else if (view.swingArc.visible) {
+          view.swingArc.setVisible(false);
         }
+      } else if (view.swingArc.visible) {
+        view.swingArc.setVisible(false);
       }
 
       view.ring.setPosition(chef.x, chef.y);
@@ -1254,12 +1598,9 @@ export class GameScene extends Phaser.Scene {
         view.protectRing.setPosition(chef.x, chef.y).setScale(pp);
       }
 
-      const isLocal = chef.id === this.localId;
       const desiredLabel = this.formatChefLabel(chef, isLocal);
-      if (view.lastLabelText !== desiredLabel) {
-        view.label.setText(desiredLabel);
-        view.lastLabelText = desiredLabel;
-      }
+      setTextIfChanged(view.label, desiredLabel);
+      view.lastLabelText = desiredLabel;
       const desiredTex = isLocal ? this.localTexKey : `chef_${chef.id}`;
       if (view.appliedTexKey !== desiredTex) {
         const nextTex = this.ensureChefTexture(chef);
@@ -1271,16 +1612,19 @@ export class GameScene extends Phaser.Scene {
 
       view.label.setPosition(chef.x, chef.y - 54);
 
-      const bw = 54;
-      const bh = 7;
-      const bx = chef.x - bw * 0.5;
-      const by = chef.y - 50;
+      // Pre-built HP bar (zero .clear() per frame!)
       const hpRatio = Phaser.Math.Clamp(chef.hp / chef.maxHp, 0, 1);
-      view.hpBar.clear();
-      view.hpBar.fillStyle(0x3a2430, 0.9);
-      view.hpBar.fillRoundedRect(bx - 1, by - 1, bw + 2, bh + 2, 4);
-      view.hpBar.fillStyle(hpRatio > 0.5 ? 0x5fd36b : hpRatio > 0.25 ? 0xffb02e : 0xe53935, 1);
-      view.hpBar.fillRoundedRect(bx, by, bw * hpRatio, bh, 3);
+      const hpBand = hpRatio > 0.5 ? 'g' : hpRatio > 0.25 ? 'y' : 'r';
+      view.hpBg.setPosition(chef.x, chef.y - 50);
+      view.hpFill.setPosition(chef.x - 27, chef.y - 46.5);
+      if (Math.abs(hpRatio - view.lastHpRatio) > 0.004) {
+        view.lastHpRatio = hpRatio;
+        view.hpFill.setDisplaySize(54 * hpRatio, 7);
+      }
+      if (view.lastHpBand !== hpBand) {
+        view.lastHpBand = hpBand;
+        view.hpFill.setTint(hpBand === 'g' ? 0x5fd36b : hpBand === 'y' ? 0xffb02e : 0xe53935);
+      }
     }
 
     // Subtle Final Rush warm border pulse
@@ -1322,36 +1666,31 @@ export class GameScene extends Phaser.Scene {
       this.handleSimEvents(events);
     }
 
-    // Subtle speed boost / dash afterimage ghosts
+    // Subtle speed boost / dash afterimage ghosts (pooled, zero tween churn!)
     this.speedEchoTimer += frameDt;
     if (this.speedEchoTimer >= 0.055) {
       this.speedEchoTimer = 0;
+      const wv = this.cameras.main.worldView;
+      const hasWv = wv && wv.width > 0 && wv.height > 0;
       for (const chef of this.session.state.chefs) {
         if (!chef.alive || !chef.moving || (chef.speedTimer <= 0 && chef.dashTimer <= 0 && chef.snackSpeedTimer <= 0)) continue;
+        if (hasWv && (chef.x < wv.x - CULL_PAD_ITEM || chef.x > wv.right + CULL_PAD_ITEM || chef.y < wv.y - CULL_PAD_ITEM || chef.y > wv.bottom + CULL_PAD_ITEM)) {
+          continue;
+        }
         const tint = chef.dashTimer > 0 ? 0xffe066 : chef.snackSpeedTimer > 0 ? 0x86efac : 0x29b6f6;
-        const ghost = this.add
-          .image(chef.x, chef.y, chef.id === this.localId ? this.localTexKey : this.textures.exists(`chef_${chef.id}`) ? `chef_${chef.id}` : 'chef_bot_1')
-          .setDisplaySize(CONFIG.CHEF_DISPLAY_SIZE, CONFIG.CHEF_DISPLAY_SIZE)
-          .setRotation(chef.angle)
-          .setTint(tint)
-          .setTintMode(Phaser.TintModes.FILL)
-          .setAlpha(chef.dashTimer > 0 ? 0.45 : 0.28)
-          .setDepth(CONFIG.CHEF_DEPTH - 4);
-        this.tweens.add({
-          targets: ghost,
-          alpha: 0,
-          duration: 240,
-          onComplete: () => ghost.destroy(),
-        });
+        const texKey = chef.id === this.localId ? this.localTexKey : this.textures.exists(`chef_${chef.id}`) ? `chef_${chef.id}` : 'chef_bot_1';
+        this.spawnGhost(chef.x, chef.y, texKey, chef.angle, tint, chef.dashTimer > 0 ? 0.45 : 0.28);
       }
     }
 
+    this.updatePools(frameDt);
     this.syncViews(false, frameDt);
 
     if (this.debugVisible && this.debugText) {
       const seats = this.session.getSeatCounts();
       const bw = this.session.getBandwidthStats();
-      this.debugText.setText(
+      setTextIfChanged(
+        this.debugText,
         `mode: ${this.session.mode} | host: ${this.session.isHost}\nroom: ${this.session.roomId || '-'}\nLIVE: ${seats.live} | BOT: ${seats.bots}\ntx: ${(bw.txBps / 1024).toFixed(1)} KB/s | rx: ${(bw.rxBps / 1024).toFixed(1)} KB/s`
       );
     }

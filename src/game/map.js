@@ -167,18 +167,18 @@ export function resolveCircleRect(entity, radius, rect) {
 
 /**
  * Resolves entity against all solid obstacles.
- * Returns array of hit hazard obstacles (e.g. stoves) for burn ticks.
+ * Writes hit hazard obstacles (e.g. stoves) into caller-provided `outHazards` array
+ * when passed, avoiding per-call array allocations on hot physics ticks.
  */
-export function resolveObstacleCollisions(entity, radius, obstacles) {
-  const hazardsHit = [];
+export function resolveObstacleCollisions(entity, radius, obstacles, outHazards = null) {
   for (const ob of obstacles) {
     if (!ob.solid || ob.shape !== 'rect') continue;
     const hit = resolveCircleRect(entity, radius, ob);
-    if (hit && ob.hazard) {
-      hazardsHit.push({ obstacle: ob, nx: hit.nx, ny: hit.ny });
+    if (hit && ob.hazard && outHazards) {
+      outHazards.push({ obstacle: ob, nx: hit.nx, ny: hit.ny });
     }
   }
-  return hazardsHit;
+  return outHazards;
 }
 
 export function isPointBlocked(x, y, radius, obstacles, extraPad = 0) {

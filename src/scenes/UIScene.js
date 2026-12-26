@@ -16,6 +16,12 @@ import { computeHudLayout } from './layout.js';
 
 const FONT = 'Trebuchet MS, Segoe UI, system-ui, sans-serif';
 
+function setTextIfChanged(textObj, next) {
+  if (!textObj || textObj._lastText === next) return;
+  textObj._lastText = next;
+  textObj.setText(next);
+}
+
 function formatClock(sec) {
   const s = Math.max(0, Math.ceil(sec));
   const m = Math.floor(s / 60);
@@ -53,6 +59,9 @@ export class UIScene extends Phaser.Scene {
     this.chestDoubled = false;
     this.nextRoundShield = false;
     this.rewardedBusy = false;
+    this._lastClockColor = '';
+    this._onlineBadgeKey = '';
+    this._onlineCopiedFlash = false;
   }
 
   init(data) {
@@ -188,8 +197,12 @@ export class UIScene extends Phaser.Scene {
       } else {
         const ok = await copyToClipboard(s.roomId);
         if (ok) {
-          this.onlineRoomText.setText(t('copied'));
-          this.time.delayedCall(1200, () => this.refreshOnlineBadge());
+          this._onlineCopiedFlash = true;
+          this.refreshOnlineBadge();
+          this.time.delayedCall(1200, () => {
+            this._onlineCopiedFlash = false;
+            this.refreshOnlineBadge();
+          });
         }
       }
     });
@@ -215,7 +228,7 @@ export class UIScene extends Phaser.Scene {
       const arc = this.add.graphics();
       c.add([bg, icon, arc]);
       this.buffContainer.add(c);
-      this.buffChips.push({ key: def.key, isBool: false, max: def.max, color: def.color, container: c, arc });
+      this.buffChips.push({ key: def.key, isBool: false, max: def.max, color: def.color, container: c, arc, lastArcStep: -1 });
     }
 
     const hintCopy = this.touchEnabled
@@ -274,7 +287,37 @@ export class UIScene extends Phaser.Scene {
   }
 
   buildMinimap() {
+    this.minimapStaticG = this.add.graphics();
     this.minimapG = this.add.graphics();
+  }
+
+  drawMinimapStatic() {
+    const g = this.minimapStaticG;
+    if (!g) return;
+    const s = this.minimapSize;
+    const mx = this.minimapX;
+    const my = this.minimapY;
+    g.clear();
+    g.fillStyle(0x2a1822, 0.72).lineStyle(2.5, 0x3a2430, 1);
+    g.fillRoundedRect(mx, my, s, s, 10).strokeRoundedRect(mx, my, s, s, 10);
+
+    const obstacles = this.gameScene?.session?.state?.obstacles;
+    if (!obstacles) return;
+    const scaleX = s / CONFIG.ARENA_WIDTH;
+    const scaleY = s / CONFIG.ARENA_HEIGHT;
+    for (const ob of obstacles) {
+      g.fillStyle(ob.hazard ? 0xff7043 : ob.slowZone ? 0xe8622c : 0xc99255, ob.slowZone ? 0.55 : 0.75);
+      if (ob.shape === 'circle') {
+        g.fillCircle(mx + ob.x * scaleX, my + ob.y * scaleY, Math.max(2, ob.radius * scaleX));
+      } else {
+        g.fillRect(
+          mx + (ob.x - ob.hw) * scaleX,
+          my + (ob.y - ob.hh) * scaleY,
+          Math.max(2, ob.hw * 2 * scaleX),
+          Math.max(2, ob.hh * 2 * scaleY)
+        );
+      }
+    }
   }
 
   buildCrownArrow() {
@@ -317,8 +360,8 @@ export class UIScene extends Phaser.Scene {
       .setOrigin(0.5)
       .setVisible(false);
 
-    // Full-screen non-interactive damage flash & low-HP vignette
-    this.vignetteG = this.add.graphics().setDepth(-5);
+    // Full-screen non-interactive damage flash & low-HP vignette (drawn once in layoutAll)
+    this.vignetteG = this.add.graphics().setDepth(-5).setVisible(false);
 
     // Sleek compact Kill Feed ticker (subtle pill background so text stays legible over crates/walls)
     this.killFeedTexts = [
@@ -867,6 +910,13 @@ export class UIScene extends Phaser.Scene {
     this.minimapSize = L.minimap.size;
     this.minimapX = L.minimap.x;
     this.minimapY = L.minimap.y;
+    this.drawMinimapStatic();
+
+    if (this.vignetteG) {
+      this.vignetteG.clear();
+      this.vignetteG.lineStyle(26, 0xe53935, 1);
+      this.vignetteG.strokeRect(0, 0, width, height);
+    }
 
     this.killFeedPos = L.killFeed;
     const feedOffsetY = isOnline && !L.narrow ? 34 : 0;
@@ -1112,6 +1162,7 @@ export class UIScene extends Phaser.Scene {
   }
 
   drawMinimap(state) {
+    if (this.modal?.visible) return;
     const g = this.minimapG;
     const s = this.minimapSize;
     const mx = this.minimapX;
@@ -1120,22 +1171,6 @@ export class UIScene extends Phaser.Scene {
     const scaleY = s / CONFIG.ARENA_HEIGHT;
 
     g.clear();
-    g.fillStyle(0x2a1822, 0.72).lineStyle(2.5, 0x3a2430, 1);
-    g.fillRoundedRect(mx, my, s, s, 10).strokeRoundedRect(mx, my, s, s, 10);
-
-    for (const ob of state.obstacles) {
-      g.fillStyle(ob.hazard ? 0xff7043 : ob.slowZone ? 0xe8622c : 0xc99255, ob.slowZone ? 0.55 : 0.75);
-      if (ob.shape === 'circle') {
-        g.fillCircle(mx + ob.x * scaleX, my + ob.y * scaleY, Math.max(2, ob.radius * scaleX));
-      } else {
-        g.fillRect(
-          mx + (ob.x - ob.hw) * scaleX,
-          my + (ob.y - ob.hh) * scaleY,
-          Math.max(2, ob.hw * 2 * scaleX),
-          Math.max(2, ob.hh * 2 * scaleY)
-        );
-      }
-    }
 
     for (const pu of state.powerups) {
       g.fillStyle(0x7ad3f0, 0.9);
@@ -1198,42 +1233,49 @@ export class UIScene extends Phaser.Scene {
     if (localChef) {
       const ratio = Phaser.Math.Clamp(localChef.hp / localChef.maxHp, 0, 1);
       this.hpFill.setCrop(0, 0, Math.max(0, 296 * ratio), 24);
-      this.hpText.setText(`${Math.ceil(localChef.hp)} / ${localChef.maxHp}`);
-      this.scoreText.setText(`Score: ${localChef.score}`);
-      this.metaText.setText(`Pan: ${Math.round(localChef.panScale * 100)}%  •  KO: ${localChef.kills}`);
+      setTextIfChanged(this.hpText, `${Math.ceil(localChef.hp)} / ${localChef.maxHp}`);
+      setTextIfChanged(this.scoreText, `Score: ${localChef.score}`);
+      setTextIfChanged(this.metaText, `Pan: ${Math.round(localChef.panScale * 100)}%  •  KO: ${localChef.kills}`);
 
       // Relatedness Rival tracker: show exact gap to the chef directly ahead of you!
       if (myRank > 0 && ranking[myRank - 1]) {
         const ahead = ranking[myRank - 1];
         const gap = Math.max(1, ahead.score - localChef.score);
-        this.rivalText.setText(t('rival_gap', { rank: myRank, name: ahead.name, gap }));
+        setTextIfChanged(this.rivalText, t('rival_gap', { rank: myRank, name: ahead.name, gap }));
       } else if (myRank === 0 && localChef.score > 0) {
-        this.rivalText.setText(t('leading'));
+        setTextIfChanged(this.rivalText, t('leading'));
       } else {
-        this.rivalText.setText('');
+        setTextIfChanged(this.rivalText, '');
       }
 
       if (!localChef.alive && state.phase === MATCH_PHASE.PLAYING) {
-        this.respawnText.setText(t('respawning', { s: Math.max(1, Math.ceil(localChef.respawnTimer)) }));
+        setTextIfChanged(this.respawnText, t('respawning', { s: Math.max(1, Math.ceil(localChef.respawnTimer)) }));
         this.respawnText.setVisible(true);
-      } else {
+      } else if (this.respawnText.visible) {
         this.respawnText.setVisible(false);
       }
 
       let idx = 0;
       for (const chip of this.buffChips) {
         const active = chip.isBool ? localChef[chip.key] : localChef[chip.key] > 0;
-        chip.container.setVisible(active);
+        if (chip.container.visible !== active) {
+          chip.container.setVisible(active);
+          if (!active) chip.lastArcStep = -1;
+        }
         if (active) {
           chip.container.setPosition(idx * 46, 0);
           idx += 1;
           if (!chip.isBool && chip.arc) {
             const pct = Phaser.Math.Clamp(localChef[chip.key] / chip.max, 0, 1);
-            chip.arc.clear();
-            chip.arc.lineStyle(4, chip.color, 1);
-            chip.arc.beginPath();
-            chip.arc.arc(0, 0, 20, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2 * pct, false);
-            chip.arc.strokePath();
+            const step = Math.round(pct * 40);
+            if (chip.lastArcStep !== step) {
+              chip.lastArcStep = step;
+              chip.arc.clear();
+              chip.arc.lineStyle(4, chip.color, 1);
+              chip.arc.beginPath();
+              chip.arc.arc(0, 0, 20, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2 * (step / 40), false);
+              chip.arc.strokePath();
+            }
           }
         }
       }
@@ -1275,13 +1317,16 @@ export class UIScene extends Phaser.Scene {
       }
     }
 
-    this.clockText.setText(formatClock(state.timeRemaining));
-    if (state.timeRemaining <= 10 && state.phase === MATCH_PHASE.PLAYING) {
-      this.clockText.setColor('#ff5252');
-    } else if (state.rushActive) {
-      this.clockText.setColor('#ffd54f');
-    } else {
-      this.clockText.setColor('#ffffff');
+    setTextIfChanged(this.clockText, formatClock(state.timeRemaining));
+    const clockColor =
+      state.timeRemaining <= 10 && state.phase === MATCH_PHASE.PLAYING
+        ? '#ff5252'
+        : state.rushActive
+        ? '#ffd54f'
+        : '#ffffff';
+    if (this._lastClockColor !== clockColor) {
+      this._lastClockColor = clockColor;
+      this.clockText.setColor(clockColor);
     }
 
     const maxRows = this.isNarrowHud ? 3 : 5;
@@ -1299,8 +1344,8 @@ export class UIScene extends Phaser.Scene {
       nameLines.push(`▸ #${myRank + 1} You`);
       scoreLines.push(`${localChef.score}`);
     }
-    this.lbNameText.setText(nameLines.join('\n'));
-    this.lbScoreText.setText(scoreLines.join('\n'));
+    setTextIfChanged(this.lbNameText, nameLines.join('\n'));
+    setTextIfChanged(this.lbScoreText, scoreLines.join('\n'));
 
     if (!this.onboardingDismissed && this.gameScene.hasMovedOnce && this.gameScene.hasSwungOnce) {
       this.onboardingDismissed = true;
@@ -1314,7 +1359,7 @@ export class UIScene extends Phaser.Scene {
 
     if (this.modal?.visible && this.playBtnTxt) {
       const waitHost = session.mode === 'online' && !session.isHost;
-      this.playBtnTxt.setText(waitHost ? 'HOST NEXT' : t('play_again'));
+      setTextIfChanged(this.playBtnTxt, waitHost ? 'HOST NEXT' : t('play_again'));
     }
 
     this.drawMinimap(state);
@@ -1326,23 +1371,32 @@ export class UIScene extends Phaser.Scene {
     if (!this.onlineBadge) return;
     const s = this.gameScene?.session;
     if (!s || s.mode !== 'online') {
-      this.onlineBadge.setVisible(false);
+      if (this.onlineBadge.visible) this.onlineBadge.setVisible(false);
+      this._onlineBadgeKey = '';
       return;
     }
-    this.onlineBadge.setVisible(true);
+    if (!this.onlineBadge.visible) this.onlineBadge.setVisible(true);
     const seats = s.getSeatCounts();
+    const inv = isInviteSupported();
+    const key = `${seats.live}|${seats.bots}|${s.roomId || ''}|${inv ? 1 : 0}|${this._onlineCopiedFlash ? 1 : 0}`;
+    if (this._onlineBadgeKey === key) return;
+    this._onlineBadgeKey = key;
     this.onlineBadgeBg.clear().fillStyle(0x2a1822, 0.78).lineStyle(2, 0x3a2430, 1);
     this.onlineBadgeBg.fillRoundedRect(-80, -19, 160, 42, 10).strokeRoundedRect(-80, -19, 160, 42, 10);
-    this.onlineSeatText.setText(t('live_badge', { live: seats.live, bots: seats.bots }));
+    setTextIfChanged(this.onlineSeatText, t('live_badge', { live: seats.live, bots: seats.bots }));
     this.onlineRoomBg.clear().fillStyle(0x3b6ea5, 0.92).fillRoundedRect(-72, -10, 144, 19, 6);
-    const actionLabel = isInviteSupported() ? t('invite') : t('copy_code');
-    this.onlineRoomText.setText(`${t('room_label')}: ${s.roomId || '---'} • ${actionLabel}`);
+    if (this._onlineCopiedFlash) {
+      setTextIfChanged(this.onlineRoomText, t('copied'));
+    } else {
+      const actionLabel = inv ? t('invite') : t('copy_code');
+      setTextIfChanged(this.onlineRoomText, `${t('room_label')}: ${s.roomId || '---'} • ${actionLabel}`);
+    }
   }
 
   update(time, delta) {
     const dt = delta / 1000;
 
-    // Update smooth damage flash + low-HP pulsing vignette
+    // Update smooth damage flash + low-HP pulsing vignette (zero .clear() per frame!)
     const localChef = this.gameScene?.session?.getChefById(this.localId);
     const lowHp =
       localChef && localChef.alive && localChef.hp <= CONFIG.LOW_HP_THRESHOLD;
@@ -1351,11 +1405,11 @@ export class UIScene extends Phaser.Scene {
     }
     const lowPulse = lowHp ? 0.16 + Math.sin(time * 0.008) * 0.12 : 0;
     const edgeAlpha = Math.max(this.damageFlashAlpha, lowPulse);
-    this.vignetteG.clear();
     if (edgeAlpha > 0.01) {
-      const { width, height } = this.scale;
-      this.vignetteG.lineStyle(26, 0xe53935, edgeAlpha);
-      this.vignetteG.strokeRect(0, 0, width, height);
+      if (!this.vignetteG.visible) this.vignetteG.setVisible(true);
+      this.vignetteG.setAlpha(edgeAlpha);
+    } else if (this.vignetteG.visible) {
+      this.vignetteG.setVisible(false);
     }
 
     // Update 2-line Kill Feed ticker fade
@@ -1368,13 +1422,16 @@ export class UIScene extends Phaser.Scene {
       const item = i < maxFeed ? this.killFeedItems[i] : null;
       const txt = this.killFeedTexts[i];
       if (!item) {
-        txt.setVisible(false);
+        if (txt.visible) txt.setVisible(false);
       } else {
-        txt
-          .setVisible(true)
-          .setText(item.text)
-          .setColor(item.color)
-          .setAlpha(Math.min(1, item.life));
+        if (!txt.visible) txt.setVisible(true);
+        setTextIfChanged(txt, item.text);
+        if (txt._lastColor !== item.color) {
+          txt._lastColor = item.color;
+          txt.setColor(item.color);
+        }
+        const a = Math.min(1, item.life);
+        if (Math.abs(txt.alpha - a) > 0.01) txt.setAlpha(a);
       }
     }
 
