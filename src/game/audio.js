@@ -31,8 +31,49 @@ export function createAudioManager({
     muteReasons.add('platform');
   }
 
-  const lastPlayedMs = new Map();
-  const activeCounts = new Map();
+  let lastPlayedMs = new Map();
+  let activeCounts = new Map();
+  let observedCtx = null;
+  let gestureListenersAttached = false;
+
+  const GESTURE_EVENTS = ['pointerdown', 'touchstart', 'mousedown', 'keydown', 'click'];
+
+  function detachGestureListeners() {
+    if (!gestureListenersAttached || typeof window === 'undefined') return;
+    gestureListenersAttached = false;
+    for (const ev of GESTURE_EVENTS) {
+      window.removeEventListener(ev, onGlobalGesture, true);
+    }
+  }
+
+  function onGlobalGesture() {
+    unlock();
+    if (unlocked && isContextRunning()) {
+      detachGestureListeners();
+    }
+  }
+
+  function attachGestureListeners() {
+    if (gestureListenersAttached || typeof window === 'undefined') return;
+    gestureListenersAttached = true;
+    for (const ev of GESTURE_EVENTS) {
+      window.addEventListener(ev, onGlobalGesture, { capture: true, passive: true });
+    }
+  }
+
+  function bindContext(ctx) {
+    if (!ctx || ctx === observedCtx) return;
+    observedCtx = ctx;
+    if (typeof ctx.addEventListener === 'function') {
+      ctx.addEventListener('statechange', () => {
+        if (ctx.state === 'running') {
+          unlocked = true;
+          detachGestureListeners();
+        }
+        applyMuteState();
+      });
+    }
+  }
 
   function isGloballyMuted() {
     return muteReasons.size > 0;
@@ -81,9 +122,26 @@ export function createAudioManager({
       });
     }
 
-    // Do NOT auto-unlock from !soundManager.locked; Chrome keeps AudioContext
-    // suspended until an explicit user gesture calls unlock().
-    applyMuteState();
+    const ctx = soundManager.context;
+    bindContext(ctx);
+
+    // Start immediately whenever the browser already allows audio (autoplay granted,
+    // returning user, WebView, or prior user activation on the portal page).
+    if (ctx?.state === 'running') {
+      unlocked = true;
+      detachGestureListeners();
+      applyMuteState();
+      return;
+    }
+
+    // If the page already has user activation (e.g., player clicked Play to launch iframe),
+    // attempt resume immediately with zero autoplay warnings.
+    if (typeof navigator !== 'undefined' && navigator.userActivation?.hasBeenActive) {
+      unlock();
+    } else {
+      attachGestureListeners();
+      applyMuteState();
+    }
   }
 
   function unlock() {
@@ -93,14 +151,19 @@ export function createAudioManager({
       soundManager.unlock();
     }
     const ctx = soundManager.context;
+    bindContext(ctx);
     if (ctx && ctx.state === 'suspended' && typeof ctx.resume === 'function') {
       try {
-        ctx.resume().then(() => applyMuteState()).catch(() => {});
+        ctx.resume().then(() => {
+          if (ctx.state === 'running') detachGestureListeners();
+          applyMuteState();
+        }).catch(() => {});
       } catch {
         // Retry on next gesture
       }
       return;
     }
+    if (isContextRunning()) detachGestureListeners();
     applyMuteState();
   }
 
