@@ -1,6 +1,25 @@
+# Dependencies
 node_modules/
+
+# Build output & release archives
 dist/
 *.zip
+
+# Logs
+*.log
+npm-debug.log*
+
+# Environment & local overrides
+.env
+.env.*
+!.env.example
+
+# Generated Playgama covers
+covers/
+
+# OS & editor files
 .DS_Store
 Thumbs.db
-*.log
+desktop.ini
+.vscode/
+.idea/
