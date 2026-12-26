@@ -1,4 +1,10 @@
 {
+  "saas": {
+    "publicToken": "cmy37bfa10rrlhh0hatpqqkxg",
+    "leaderboards": {
+      "platforms": ["playgama", "qa_tool"]
+    }
+  },
   "advertisement": {
     "minimumDelayBetweenInterstitial": 60,
     "interstitial": {

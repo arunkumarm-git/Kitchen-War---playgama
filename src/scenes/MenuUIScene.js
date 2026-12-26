@@ -17,7 +17,7 @@ import {
   showNativeLeaderboardPopup,
   storageSet,
 } from '../net/bridge.js';
-import { joinMatchOnline } from '../net/onlineSession.js';
+import { formatMultiplayerError, joinMatchOnline } from '../net/onlineSession.js';
 import { t } from '../i18n.js';
 import { computeMenuLayout } from './layout.js';
 
@@ -42,9 +42,16 @@ export class MenuUIScene extends Phaser.Scene {
     this.starting = false;
     this.activeModalTab = null; // null | 'gifts' | 'quests' | 'style' | 'ranks' | 'friends'
     this.activeStyleSlot = 'pan';
+    this.activeRankBoard = 'best_round_score';
     this.activeRankPeriod = 'permanent';
-    this.rankEntriesCache = null;
+    this.rankEntriesMap = {};
     this.matchmakingToken = 0;
+    this.launchErrorKey = null;
+    this.roomCodeOverlay = null;
+  }
+
+  init(data) {
+    this.launchErrorKey = data?.launchErrorKey || null;
   }
 
   create() {
@@ -69,13 +76,21 @@ export class MenuUIScene extends Phaser.Scene {
     this.buildOverlay();
     this.buildHubModal();
     this.buildFindingOverlay();
+    this.buildOnlineErrorOverlay();
     this.layoutOverlay();
     this.refreshDynamicLabels();
+
+    if (this.launchErrorKey) {
+      const key = this.launchErrorKey;
+      this.launchErrorKey = null;
+      this.showOnlineError(key, 'join');
+    }
 
     this.scale.on('resize', this.layoutOverlay, this);
     this.events.once('shutdown', () => {
       this.scale.off('resize', this.layoutOverlay, this);
       this.matchmakingToken += 1;
+      this.closeRoomCodeDialog();
       this.cuisineButtons = [];
     });
   }
@@ -463,11 +478,16 @@ export class MenuUIScene extends Phaser.Scene {
   }
 
   async fetchLeaderboardEntries() {
-    this.rankEntriesCache = 'loading';
+    const board = this.activeRankBoard || 'best_round_score';
+    const period = this.activeRankPeriod || 'permanent';
+    const cacheKey = `${board}:${period}`;
+    this.rankEntriesMap[cacheKey] = 'loading';
     this.renderHubContent();
-    const entries = await getLeaderboardEntries('best_round_score', this.activeRankPeriod);
-    this.rankEntriesCache = entries || [];
-    if (this.activeModalTab === 'ranks') this.renderHubContent();
+    const entries = await getLeaderboardEntries(board, period);
+    this.rankEntriesMap[cacheKey] = entries || [];
+    if (this.activeModalTab === 'ranks' && this.activeRankBoard === board && this.activeRankPeriod === period) {
+      this.renderHubContent();
+    }
   }
 
   renderHubContent() {
@@ -517,11 +537,7 @@ export class MenuUIScene extends Phaser.Scene {
 
     this.hubBody.add(
       this.makeModalButton(0, 56, 240, 48, t('join_code'), 0x3b6ea5, () => {
-        const raw = typeof window !== 'undefined' ? window.prompt('Enter room code:') : '';
-        const code = String(raw || '').trim().toUpperCase();
-        if (!code) return;
-        this.closeHub();
-        this.startOnlineFlow('join', code);
+        this.openRoomCodeDialog();
       })
     );
 
@@ -534,6 +550,226 @@ export class MenuUIScene extends Phaser.Scene {
         })
         .setOrigin(0.5)
     );
+  }
+
+  buildOnlineErrorOverlay() {
+    this.errDim = this.add.rectangle(0, 0, 100, 100, 0x24141d, 0.82).setInteractive().setVisible(false);
+    this.errCard = this.add.container(0, 0).setVisible(false);
+    const bg = this.add.graphics();
+    bg.fillStyle(0xf3dfc0, 1).lineStyle(5, 0x3a2430, 1);
+    bg.fillRoundedRect(-195, -96, 390, 192, 22).strokeRoundedRect(-195, -96, 390, 192, 22);
+    this.errTitle = this.add
+      .text(0, -56, 'ROOM UNAVAILABLE', {
+        fontFamily: FONT,
+        fontSize: '19px',
+        fontStyle: 'bold',
+        color: '#d8574a',
+      })
+      .setOrigin(0.5);
+    this.errMsg = this.add
+      .text(0, -14, '', {
+        fontFamily: FONT,
+        fontSize: '14px',
+        fontStyle: 'bold',
+        align: 'center',
+        color: '#3a2430',
+        wordWrap: { width: 340 },
+      })
+      .setOrigin(0.5);
+    this.errBtns = this.add.container(0, 48);
+    this.errCard.add([bg, this.errTitle, this.errMsg, this.errBtns]);
+  }
+
+  showOnlineError(messageKey, mode) {
+    this.errBtns.removeAll(true);
+    this.errMsg.setText(t(messageKey));
+    if (mode === 'join') {
+      this.errBtns.add(
+        this.makeModalButton(-116, 0, 108, 38, t('try_another'), 0x3b6ea5, () => {
+          this.hideOnlineError();
+          this.openRoomCodeDialog();
+        })
+      );
+      this.errBtns.add(
+        this.makeModalButton(0, 0, 112, 38, t('quick_match'), 0xff8a34, () => {
+          this.hideOnlineError();
+          this.startOnlineFlow('quick');
+        })
+      );
+      this.errBtns.add(
+        this.makeModalButton(116, 0, 104, 38, t('close'), 0x6f4b56, () => {
+          this.hideOnlineError();
+        })
+      );
+    } else {
+      this.errBtns.add(
+        this.makeModalButton(-70, 0, 128, 38, t('play_offline'), 0xff8a34, () => {
+          this.hideOnlineError();
+          this.launchGameScene(null);
+        })
+      );
+      this.errBtns.add(
+        this.makeModalButton(74, 0, 118, 38, t('close'), 0x6f4b56, () => {
+          this.hideOnlineError();
+        })
+      );
+    }
+    this.errDim.setVisible(true);
+    this.errCard.setVisible(true);
+  }
+
+  hideOnlineError() {
+    this.errDim.setVisible(false);
+    this.errCard.setVisible(false);
+  }
+
+  closeRoomCodeDialog() {
+    if (this.roomCodeOverlay) {
+      if (this.roomCodeOverlay._onKey) {
+        window.removeEventListener('keydown', this.roomCodeOverlay._onKey);
+      }
+      this.roomCodeOverlay.remove();
+      this.roomCodeOverlay = null;
+    }
+  }
+
+  openRoomCodeDialog() {
+    if (typeof document === 'undefined') return;
+    this.closeRoomCodeDialog();
+    const host = document.getElementById('game-container') || document.body;
+
+    const backdrop = document.createElement('div');
+    Object.assign(backdrop.style, {
+      position: 'fixed',
+      inset: '0',
+      background: 'rgba(36, 20, 29, 0.78)',
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      zIndex: '999',
+      padding: '16px',
+    });
+
+    const card = document.createElement('div');
+    Object.assign(card.style, {
+      width: 'min(340px, 100%)',
+      background: '#f3dfc0',
+      border: '5px solid #3a2430',
+      borderRadius: '20px',
+      padding: '20px',
+      textAlign: 'center',
+      fontFamily: FONT,
+      color: '#3a2430',
+      boxShadow: '0 12px 32px rgba(0,0,0,0.4)',
+    });
+
+    const heading = document.createElement('div');
+    heading.textContent = t('enter_room_code');
+    Object.assign(heading.style, { fontSize: '18px', fontWeight: 'bold', marginBottom: '12px' });
+
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.maxLength = 8;
+    input.placeholder = 'K7M4X9TR';
+    input.autocomplete = 'off';
+    input.spellcheck = false;
+    input.setAttribute('aria-label', t('enter_room_code'));
+    Object.assign(input.style, {
+      width: '100%',
+      padding: '12px 14px',
+      fontSize: '22px',
+      fontWeight: 'bold',
+      letterSpacing: '4px',
+      textAlign: 'center',
+      textTransform: 'uppercase',
+      color: '#3a2430',
+      background: '#fff8ec',
+      border: '3px solid #3a2430',
+      borderRadius: '12px',
+      outline: 'none',
+      marginBottom: '8px',
+      userSelect: 'text',
+      webkitUserSelect: 'text',
+    });
+    input.addEventListener('input', () => {
+      input.value = input.value.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 8);
+    });
+
+    const errLine = document.createElement('div');
+    Object.assign(errLine.style, {
+      minHeight: '18px',
+      fontSize: '12px',
+      fontWeight: 'bold',
+      color: '#c62828',
+      marginBottom: '12px',
+    });
+
+    const row = document.createElement('div');
+    Object.assign(row.style, { display: 'flex', gap: '10px', justifyContent: 'center' });
+
+    const makeBtn = (label, bg) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = label;
+      Object.assign(b.style, {
+        flex: '1',
+        padding: '10px 12px',
+        fontSize: '14px',
+        fontWeight: 'bold',
+        fontFamily: FONT,
+        color: '#fff8ec',
+        background: bg,
+        border: '3px solid #3a2430',
+        borderRadius: '12px',
+        cursor: 'pointer',
+      });
+      return b;
+    };
+
+    const joinBtn = makeBtn(t('join'), '#2e8b57');
+    const cancelBtn = makeBtn(t('cancel'), '#6f4b56');
+
+    const submit = () => {
+      const code = input.value.trim().toUpperCase();
+      if (code.length !== 8) {
+        errLine.textContent = t('code_invalid');
+        input.focus();
+        return;
+      }
+      this.clickSfx();
+      this.closeRoomCodeDialog();
+      this.closeHub();
+      this.startOnlineFlow('join', code);
+    };
+
+    const cancel = () => {
+      this.clickSfx();
+      this.closeRoomCodeDialog();
+    };
+
+    joinBtn.addEventListener('click', submit);
+    cancelBtn.addEventListener('click', cancel);
+    backdrop.addEventListener('click', (ev) => {
+      if (ev.target === backdrop) cancel();
+    });
+    const onKey = (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        submit();
+      } else if (ev.key === 'Escape') {
+        ev.preventDefault();
+        cancel();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    backdrop._onKey = onKey;
+
+    row.append(joinBtn, cancelBtn);
+    card.append(heading, input, errLine, row);
+    backdrop.append(card);
+    host.append(backdrop);
+    this.roomCodeOverlay = backdrop;
+    setTimeout(() => input.focus(), 20);
   }
 
   buildFindingOverlay() {
@@ -906,6 +1142,29 @@ export class MenuUIScene extends Phaser.Scene {
   renderRanksTab(ps, p) {
     const lbType = getLeaderboardsType();
     if (lbType === 'in_game') {
+      const boards = [
+        { id: 'best_round_score', label: t('ranks_score') },
+        { id: 'total_xp', label: t('ranks_xp') },
+      ];
+      boards.forEach((b, i) => {
+        const active = this.activeRankBoard === b.id;
+        this.hubBody.add(
+          this.makeModalButton(
+            i === 0 ? -64 : 64,
+            -136,
+            116,
+            26,
+            b.label,
+            active ? 0xff8a34 : 0xd9bb91,
+            () => {
+              this.activeRankBoard = b.id;
+              this.fetchLeaderboardEntries();
+            },
+            active ? '#fff8ec' : '#3a2430'
+          )
+        );
+      });
+
       const periods = [
         { id: 'permanent', label: 'ALL' },
         { id: 'daily', label: 'TODAY' },
@@ -917,9 +1176,9 @@ export class MenuUIScene extends Phaser.Scene {
         this.hubBody.add(
           this.makeModalButton(
             -144 + i * 96,
-            -128,
+            -102,
             84,
-            28,
+            24,
             pd.label,
             active ? 0x3b6ea5 : 0xd9bb91,
             () => {
@@ -931,17 +1190,19 @@ export class MenuUIScene extends Phaser.Scene {
         );
       });
 
-      if (this.rankEntriesCache === 'loading') {
+      const cacheKey = `${this.activeRankBoard}:${this.activeRankPeriod}`;
+      const cached = this.rankEntriesMap[cacheKey];
+      if (cached === 'loading' || cached === undefined) {
         this.hubBody.add(
-          this.add.text(0, 10, 'Loading rankings...', { fontFamily: FONT, fontSize: '18px', color: '#3a2430' }).setOrigin(0.5)
+          this.add.text(0, 20, 'Loading rankings...', { fontFamily: FONT, fontSize: '18px', color: '#3a2430' }).setOrigin(0.5)
         );
         return;
       }
 
-      const entries = Array.isArray(this.rankEntriesCache) ? this.rankEntriesCache.slice(0, 7) : [];
+      const entries = Array.isArray(cached) ? cached.slice(0, 7) : [];
       if (entries.length === 0) {
         this.hubBody.add(
-          this.add.text(0, 10, 'No scores yet for this period.\nPlay a match to claim #1!', {
+          this.add.text(0, 20, 'No scores yet for this period.\nPlay a match to claim #1!', {
             fontFamily: FONT,
             fontSize: '16px',
             align: 'center',
@@ -952,15 +1213,15 @@ export class MenuUIScene extends Phaser.Scene {
       }
 
       entries.forEach((e, idx) => {
-        const y = -82 + idx * 38;
+        const y = -62 + idx * 34;
         const g = this.add.graphics();
         g.fillStyle(idx === 0 ? 0xffe066 : 0xe8cda6, 1).lineStyle(2, 0x3a2430, 1);
-        g.fillRoundedRect(-218, y - 15, 436, 30, 9).strokeRoundedRect(-218, y - 15, 436, 30, 9);
+        g.fillRoundedRect(-218, y - 14, 436, 28, 9).strokeRoundedRect(-218, y - 14, 436, 28, 9);
         this.hubBody.add(g);
         this.hubBody.add(
           this.add.text(-204, y, `#${e.rank || idx + 1}  ${String(e.name || 'Chef').slice(0, 18)}`, {
             fontFamily: FONT,
-            fontSize: '14px',
+            fontSize: '13px',
             fontStyle: 'bold',
             color: '#3a2430',
           }).setOrigin(0, 0.5)
@@ -968,7 +1229,7 @@ export class MenuUIScene extends Phaser.Scene {
         this.hubBody.add(
           this.add.text(204, y, `${e.score}`, {
             fontFamily: FONT,
-            fontSize: '15px',
+            fontSize: '14px',
             fontStyle: 'bold',
             color: '#c2571f',
           }).setOrigin(1, 0.5)
@@ -1210,6 +1471,10 @@ export class MenuUIScene extends Phaser.Scene {
       this.findingDim.setPosition(width * 0.5, height * 0.5).setSize(width, height);
       this.findingCard.setPosition(width * 0.5, height * 0.5).setScale(Math.min(1, L.hubModalScale * 1.1));
     }
+    if (this.errDim && this.errCard) {
+      this.errDim.setPosition(width * 0.5, height * 0.5).setSize(width, height);
+      this.errCard.setPosition(width * 0.5, height * 0.5).setScale(Math.min(1, L.hubModalScale * 1.1));
+    }
   }
 
   async startGame() {
@@ -1226,9 +1491,12 @@ export class MenuUIScene extends Phaser.Scene {
     this.starting = true;
     const myToken = ++this.matchmakingToken;
     const preferredCuisine = this.registry.get('preferredCuisine') || null;
-    this.showFindingOverlay(mode === 'create' ? 'Creating room...' : mode === 'join' ? 'Joining room...' : t('finding_chefs'));
+    this.showFindingOverlay(
+      mode === 'create' ? t('creating_room') : mode === 'join' ? t('joining_room') : t('finding_chefs')
+    );
 
     let onlineSession = null;
+    let joinErr = null;
     try {
       onlineSession = await joinMatchOnline({
         mode,
@@ -1238,7 +1506,9 @@ export class MenuUIScene extends Phaser.Scene {
         botSkillFactor: this.profileService ? this.profileService.getBotSkillFactor() : 1.0,
       });
     } catch (err) {
-      console.warn('[MenuUIScene] Online matchmaking unavailable, launching offline:', err?.message || err);
+      joinErr = err;
+      const mapped = formatMultiplayerError(err);
+      console.warn('[MenuUIScene] Online matchmaking error:', mapped.code, err?.message || err);
     }
 
     if (myToken !== this.matchmakingToken) {
@@ -1249,6 +1519,14 @@ export class MenuUIScene extends Phaser.Scene {
 
     this.hideFindingOverlay();
     this.starting = false;
+
+    if (!onlineSession && (mode === 'join' || mode === 'create')) {
+      // Do NOT silently drop manual join/create failures into offline bots (or retry joinRoom in a loop).
+      const mapped = formatMultiplayerError(joinErr);
+      this.showOnlineError(mapped.messageKey, mode);
+      return;
+    }
+
     await this.launchGameScene(onlineSession);
   }
 

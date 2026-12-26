@@ -26,6 +26,7 @@ export class GameScene extends Phaser.Scene {
     this.localId = 'player_local';
     this.preferredCuisine = null;
     this.pausedByPlatform = false;
+    this.pauseFlags = { platform: false, hidden: false };
     this.audio = null;
     this.audioUnlockedOnce = false;
     this.hitstopTimer = 0;
@@ -91,8 +92,13 @@ export class GameScene extends Phaser.Scene {
       this.session.setStatusHandler?.((status) => {
         if (status === 'offline_fallback') {
           this.events.emit('hud:banner', { text: t('online_lost'), color: '#ffb02e' });
+          this.syncPauseState();
         } else if (status === 'host_migrated') {
           this.events.emit('hud:banner', { text: 'Host migrated — game on!', color: '#80deea' });
+        } else if (status === 'reconnecting') {
+          this.events.emit('hud:banner', { text: t('online_reconnecting'), color: '#ffb02e' });
+        } else if (status === 'connected') {
+          this.events.emit('hud:banner', { text: t('online_reconnected'), color: '#86efac' });
         }
       });
       // Launched directly via launchRoomId (bypassing MenuScene): fire game_ready now.
@@ -217,8 +223,14 @@ export class GameScene extends Phaser.Scene {
     }
   }
 
-  setPlatformPaused(isPaused) {
-    this.pausedByPlatform = !!isPaused;
+  syncPauseState() {
+    this.pausedByPlatform =
+      this.pauseFlags.platform || (this.pauseFlags.hidden && this.session?.mode !== 'online');
+  }
+
+  setPlatformPaused(isPaused, source = 'platform') {
+    this.pauseFlags[source] = !!isPaused;
+    this.syncPauseState();
   }
 
   setTouchMove(mx, my) {

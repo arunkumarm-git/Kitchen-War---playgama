@@ -18,6 +18,11 @@ export class MenuScene extends Phaser.Scene {
     this.demoPowerups = new Map();
     this.demoFires = new Map();
     this.camFocusAngle = 0;
+    this.launchErrorKey = null;
+  }
+
+  init(data) {
+    this.launchErrorKey = data?.launchErrorKey || null;
   }
 
   create() {
@@ -33,7 +38,8 @@ export class MenuScene extends Phaser.Scene {
     this.syncDemoViews();
 
     // Launch crisp zoom=1 UI overlay scene on top of live arena
-    this.scene.launch('MenuUIScene');
+    this.scene.launch('MenuUIScene', { launchErrorKey: this.launchErrorKey });
+    this.launchErrorKey = null;
 
     this.scale.on('resize', this.applyCameraLayout, this);
     this.events.once('shutdown', () => {

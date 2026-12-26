@@ -90,7 +90,7 @@ async function bootstrap() {
     audio.mute('platform_pause', isPaused);
     const gs = game.scene.getScene('GameScene');
     if (gs && gs.scene.isActive() && typeof gs.setPlatformPaused === 'function') {
-      gs.setPlatformPaused(isPaused);
+      gs.setPlatformPaused(isPaused, 'platform');
     }
   };
 
@@ -112,7 +112,7 @@ async function bootstrap() {
     audio.mute('hidden', document.hidden);
     const gs = game.scene.getScene('GameScene');
     if (gs && gs.scene.isActive() && typeof gs.setPlatformPaused === 'function') {
-      gs.setPlatformPaused(document.hidden);
+      gs.setPlatformPaused(document.hidden, 'hidden');
     }
   };
   document.addEventListener('visibilitychange', syncVisibility);

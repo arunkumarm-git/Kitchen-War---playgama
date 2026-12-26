@@ -438,7 +438,7 @@ export class UIScene extends Phaser.Scene {
     this.adRow.add([this.doubleChestBtn.container, this.shieldAdBtn.container]);
 
     const playAgain = this.add.image(-96, 184, 'ui_button').setScale(0.44).setInteractive({ useHandCursor: true });
-    const playTxt = this.add
+    this.playBtnTxt = this.add
       .text(-96, 181, t('play_again'), {
         fontFamily: FONT,
         fontSize: '19px',
@@ -448,6 +448,7 @@ export class UIScene extends Phaser.Scene {
         strokeThickness: 5,
       })
       .setOrigin(0.5);
+    const playTxt = this.playBtnTxt;
 
     const menuBtn = this.add.image(98, 184, 'ui_button').setScale(0.4).setTint(0xc28a5c).setInteractive({ useHandCursor: true });
     const menuTxt = this.add
@@ -466,6 +467,10 @@ export class UIScene extends Phaser.Scene {
       if (this.audio) {
         this.audio.unlock();
         this.audio.play('button');
+      }
+      if (this.gameScene.session?.mode === 'online' && !this.gameScene.session.isHost) {
+        this.flashBanner(t('waiting_for_host'), '#80deea');
+        return;
       }
       // Natural round-end pause interstitial — NO custom timer (Bridge owns minimum delay)
       showInterstitial('round_end');
@@ -996,6 +1001,7 @@ export class UIScene extends Phaser.Scene {
   handleRoundReset() {
     this.modalDim.setVisible(false);
     this.modal.setVisible(false);
+    if (this.playBtnTxt) this.playBtnTxt.setText(t('play_again'));
     this.onboardingDismissed = false;
     this.onboardingText.setVisible(true).setAlpha(1);
   }
@@ -1093,6 +1099,11 @@ export class UIScene extends Phaser.Scene {
           : `Next Quest: ${q.label} (${q.progress}/${q.target})`
         : '';
       this.modalQuestText.setText([achNote, qNote].filter(Boolean).join('\n'));
+    }
+
+    if (this.playBtnTxt) {
+      const waitHost = this.gameScene.session?.mode === 'online' && !this.gameScene.session.isHost;
+      this.playBtnTxt.setText(waitHost ? 'HOST NEXT' : t('play_again'));
     }
 
     this.modalDim.setVisible(true);
@@ -1299,6 +1310,11 @@ export class UIScene extends Phaser.Scene {
         duration: 500,
         onComplete: () => this.onboardingText.setVisible(false),
       });
+    }
+
+    if (this.modal?.visible && this.playBtnTxt) {
+      const waitHost = session.mode === 'online' && !session.isHost;
+      this.playBtnTxt.setText(waitHost ? 'HOST NEXT' : t('play_again'));
     }
 
     this.drawMinimap(state);

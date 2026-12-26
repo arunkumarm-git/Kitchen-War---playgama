@@ -8,7 +8,7 @@ import {
   isMultiplayerSupported,
   setLoadingProgress,
 } from '../net/bridge.js';
-import { joinMatchOnline } from '../net/onlineSession.js';
+import { joinMatchOnline, formatMultiplayerError } from '../net/onlineSession.js';
 
 export function loadSvgDataUrlTexture(scene, key, dataUrl, replace = false) {
   return new Promise((resolve, reject) => {
@@ -189,7 +189,10 @@ export class BootScene extends Phaser.Scene {
         });
         return;
       } catch (err) {
-        console.warn('[BootScene] Failed to join launchRoomId, opening menu:', err);
+        const mapped = formatMultiplayerError(err);
+        console.warn('[BootScene] Failed to join launchRoomId, opening menu:', mapped.code);
+        this.scene.start('MenuScene', { launchErrorKey: mapped.messageKey });
+        return;
       }
     }
 
