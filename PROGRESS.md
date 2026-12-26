@@ -56,3 +56,7 @@
 - [x] Added padded camera viewport culling in `GameScene.syncViews()` (ingredients, power-ups, fire patches, splats, stoves, pot bubbles, chefs, crown, ghosts) and replaced the `4600×4600` outer border `tileSprite` in `GameScene.js` and `MenuScene.js` with 4 margin strips (zero double floor overdraw).
 - [x] Verified with `verify_mp.mjs`, collision/185s 8-bot simulation test (`stoveHits=29`), `npm run build` (`797 ms`), and `precheck.mjs dist` (`0` FAIL).
 - [ ] Live browser FPS/DevTools Performance measurement & visual spot-check not yet run in this session (re-check stove flare layers, pot bubbles, HP bar bands, swing arcs, magnet bursts, and wide/square margin strips).
+
+## v1.0.2 — Autoplay, Performance & Matchmaking Timer
+- [x] Includes early audio startup (`fe1950f`), high-impact rendering/GC/culling performance pass (`a28dfbb`), and live matchmaking timer bar + fixed `PLAY NOW` button (`06adee6`).
+- [x] Bumped version to `1.0.2` in `package.json`, `src/config.js`, and `index.html`; built, prechecked, and packed `kitchen-war-1.0.2.zip`.
