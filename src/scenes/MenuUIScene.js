@@ -756,9 +756,6 @@ export class MenuUIScene extends Phaser.Scene {
       if (ev.key === 'Enter') {
         ev.preventDefault();
         submit();
-      } else if (ev.key === 'Escape') {
-        ev.preventDefault();
-        cancel();
       }
     };
     window.addEventListener('keydown', onKey);
