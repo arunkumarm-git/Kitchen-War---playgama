@@ -46,6 +46,9 @@ export class MenuUIScene extends Phaser.Scene {
     this.activeRankPeriod = 'permanent';
     this.rankEntriesMap = {};
     this.matchmakingToken = 0;
+    this.findingActive = false;
+    this.findingMode = 'quick';
+    this.findingElapsedMs = 0;
     this.launchErrorKey = null;
     this.roomCodeOverlay = null;
   }
@@ -774,33 +777,81 @@ export class MenuUIScene extends Phaser.Scene {
     this.findingCard = this.add.container(0, 0).setVisible(false);
     const bg = this.add.graphics();
     bg.fillStyle(0xf3dfc0, 1).lineStyle(5, 0x3a2430, 1);
-    bg.fillRoundedRect(-180, -82, 360, 164, 22).strokeRoundedRect(-180, -82, 360, 164, 22);
+    bg.fillRoundedRect(-180, -98, 360, 196, 22).strokeRoundedRect(-180, -98, 360, 196, 22);
     this.findingLabel = this.add
-      .text(0, -26, t('finding_chefs'), {
+      .text(0, -56, t('finding_chefs'), {
         fontFamily: FONT,
-        fontSize: '24px',
+        fontSize: '23px',
         fontStyle: 'bold',
         color: '#3a2430',
       })
       .setOrigin(0.5);
-    const playNowBtn = this.makeModalButton(0, 32, 180, 42, t('play_now'), 0xff8a34, () => {
+
+    this.findingTimerText = this.add
+      .text(0, -20, '0:00  •  Bots in 4s', {
+        fontFamily: FONT,
+        fontSize: '14px',
+        fontStyle: 'bold',
+        color: '#6f4b56',
+      })
+      .setOrigin(0.5);
+    this.findingTimerText._lastText = '';
+
+    this.findingBarBg = this.add.graphics();
+    this.findingBarBg.fillStyle(0x3a2430, 0.2).fillRoundedRect(-120, 4, 240, 10, 5);
+    this.findingBarFill = this.add.graphics();
+    this.findingBarFill.fillStyle(0x2e8b57, 1).fillRoundedRect(0, 0, 240, 10, 5);
+    this.findingBarFill.setPosition(-120, 4);
+
+    const playNowBtn = this.makeModalButton(0, 52, 190, 44, t('play_now'), 0xff8a34, () => {
       // Cancel matchmaking wait cleanly and jump straight into offline bots
       this.matchmakingToken += 1;
       this.hideFindingOverlay();
+      this.starting = false;
       this.launchGameScene(null);
     });
-    this.findingCard.add([bg, this.findingLabel, playNowBtn]);
+    this.findingCard.add([bg, this.findingLabel, this.findingTimerText, this.findingBarBg, this.findingBarFill, playNowBtn]);
   }
 
-  showFindingOverlay(msg) {
+  showFindingOverlay(msg, mode = 'quick') {
     this.findingLabel.setText(msg || t('finding_chefs'));
+    this.findingMode = mode;
+    this.findingElapsedMs = 0;
+    this.findingActive = true;
+    this.updateFindingTimer();
     this.findingDim.setVisible(true);
     this.findingCard.setVisible(true);
   }
 
   hideFindingOverlay() {
+    this.findingActive = false;
     this.findingDim.setVisible(false);
     this.findingCard.setVisible(false);
+  }
+
+  updateFindingTimer() {
+    if (!this.findingTimerText || !this.findingBarFill) return;
+    const totalMs = CONFIG.QUICK_MATCH_TIMEOUT_MS;
+    const elapsedSec = Math.floor(this.findingElapsedMs / 1000);
+    const mm = Math.floor(elapsedSec / 60);
+    const ss = String(elapsedSec % 60).padStart(2, '0');
+    const remainSec = Math.max(0, Math.ceil((totalMs - this.findingElapsedMs) / 1000));
+    const ratio = Math.max(0.02, Math.min(1, 1 - this.findingElapsedMs / totalMs));
+    const label =
+      this.findingMode === 'quick'
+        ? `${mm}:${ss}  •  Starting in ${remainSec}s`
+        : `${mm}:${ss}  •  Waiting...`;
+    if (this.findingTimerText._lastText !== label) {
+      this.findingTimerText._lastText = label;
+      this.findingTimerText.setText(label);
+    }
+    this.findingBarFill.setScale(ratio, 1);
+  }
+
+  update(_time, delta) {
+    if (!this.findingActive) return;
+    this.findingElapsedMs += delta;
+    this.updateFindingTimer();
   }
 
   makeModalButton(x, y, w, h, label, color, onClick, textColor = '#fff8ec') {
@@ -1489,7 +1540,8 @@ export class MenuUIScene extends Phaser.Scene {
     const myToken = ++this.matchmakingToken;
     const preferredCuisine = this.registry.get('preferredCuisine') || null;
     this.showFindingOverlay(
-      mode === 'create' ? t('creating_room') : mode === 'join' ? t('joining_room') : t('finding_chefs')
+      mode === 'create' ? t('creating_room') : mode === 'join' ? t('joining_room') : t('finding_chefs'),
+      mode
     );
 
     let onlineSession = null;

@@ -15,6 +15,7 @@ export const CONFIG = {
   FIXED_DT: 1 / 60,
   MAX_FRAME_DT: 0.05,
   MAX_CHEFS: 8,
+  QUICK_MATCH_TIMEOUT_MS: 4000, // never trap players in an empty lobby
   MATCH_DURATION: 180, // seconds (3 minutes)
   COUNTDOWN_SECONDS: 3,
   COUNTDOWN_BEAT_DURATION: 0.72, // crisp 3-2-1-GO pacing

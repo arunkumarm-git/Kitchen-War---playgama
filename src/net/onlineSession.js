@@ -23,7 +23,7 @@ const SNAP_SEND_INTERVAL = 1 / 12; // ~12 Hz host -> clients
 const ITEMS_EVERY_N_SNAPS = 3; // full items ~4 Hz keeps bandwidth far below 64 KB/s
 const SYNC_STATE_INTERVAL = 0.5; // 2 Hz authoritative host backup on Bridge server
 const SYNC_STATE_MAX_BYTES = 60000; // stay safely under Bridge's 64 KB syncState hard cap
-const QUICK_MATCH_TIMEOUT_MS = 4000; // never trap players in an empty lobby
+const QUICK_MATCH_TIMEOUT_MS = CONFIG.QUICK_MATCH_TIMEOUT_MS; // never trap players in an empty lobby
 
 const ERROR_CODE_TO_I18N = {
   MULTIPLAYER_NOT_SUPPORTED: 'mp_not_supported',
